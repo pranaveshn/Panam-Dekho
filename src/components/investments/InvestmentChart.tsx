@@ -16,8 +16,15 @@ import {
   PieLabelRenderProps,
 } from 'recharts';
 import { TrendingUp, TrendingDown, BarChart3 } from 'lucide-react';
+import { useAction } from 'convex/react';
+import { api } from '../../../convex/_generated/api';
 import { Investment, PortfolioSummary } from '../../types';
 import { usePrivacy } from '../../context/PrivacyContext';
+import {
+  buildBaselineTrendData,
+  PortfolioHistoryPoint,
+  sliceHistoryByTimeframe,
+} from '../../utils/portfolioHistory';
 
 const ASSET_COLORS: Record<string, string> = {
   mutual_fund: '#00F0FF',
@@ -441,6 +448,10 @@ export const PortfolioTrendChart: React.FC<TrendChartProps> = ({
   const { isPrivacyMode } = usePrivacy();
   const [viewMode, setViewMode] = useState<'trend' | 'asset'>('trend');
   const [timeframe, setTimeframe] = useState<'3M' | '6M' | '1Y'>('6M');
+  const [history12M, setHistory12M] = useState<PortfolioHistoryPoint[] | null>(null);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+
+  const getPortfolioHistoryAction = useAction(api.investments.getPortfolioHistory);
 
   const totalInvested = portfolioSummary?.totalInvested ?? investments.reduce((s, i) => s + i.investedAmount, 0);
   const totalCurrentValue = portfolioSummary?.totalCurrentValue ?? investments.reduce((s, i) => s + i.currentValue, 0);
@@ -449,39 +460,42 @@ export const PortfolioTrendChart: React.FC<TrendChartProps> = ({
   const isPositive = totalReturns >= 0;
   const totalSip = portfolioSummary?.totalMonthlySip ?? investments.reduce((s, i) => s + (i.sipAmount || 0), 0);
 
-  // Generate timeline data strictly anchored to real portfolio acquisition dates
-  const now = new Date();
-  const pointCount = timeframe === '3M' ? 3 : timeframe === '6M' ? 6 : 12;
+  // Fetch true 12-month historical valuations from market feeds (AMFI + Yahoo Finance)
+  const holdingsSignature = investments
+    .map(
+      (i) =>
+        `${i._id}:${i.assetType}:${i.investedAmount}:${i.currentValue}:${i.units || 0}:${i.schemeCode || ''}:${i.ticker || ''}:${i.purchaseDate || ''}`
+    )
+    .join('|');
 
-  const trendData = Array.from({ length: pointCount }).map((_, idx) => {
-    const monthsAgo = pointCount - 1 - idx;
-    const monthDate = new Date(now.getFullYear(), now.getMonth() - monthsAgo + 1, 0, 23, 59, 59, 999);
-    const monthTimestamp = monthDate.getTime();
-    const monthName = monthDate.toLocaleDateString('en-IN', { month: 'short' });
-    const fullDate = monthDate.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
-    const isCurrentMonth = monthsAgo === 0;
+  useEffect(() => {
+    if (!investments.length) {
+      setHistory12M(null);
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingHistory(true);
+    getPortfolioHistoryAction({})
+      .then((res) => {
+        if (!cancelled) {
+          setHistory12M(res?.points && res.points.length > 0 ? res.points : null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setHistory12M(null);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingHistory(false);
+      });
 
-    // Filter real holdings that were acquired/created on or before this month
-    const activeAtMonth = investments.filter(
-      (inv) => (inv.createdAt || 0) <= monthTimestamp
-    );
-
-    const invPoint = isCurrentMonth
-      ? Math.round(totalInvested)
-      : Math.round(activeAtMonth.reduce((sum, h) => sum + h.investedAmount, 0));
-
-    const curPoint = isCurrentMonth
-      ? Math.round(totalCurrentValue)
-      : Math.round(activeAtMonth.reduce((sum, h) => sum + h.currentValue, 0));
-
-    return {
-      month: isCurrentMonth ? `${monthName} (Now)` : monthName,
-      fullDate: isCurrentMonth ? `${fullDate} (Current)` : fullDate,
-      invested: invPoint,
-      current: curPoint,
-      returns: curPoint - invPoint,
+    return () => {
+      cancelled = true;
     };
-  });
+  }, [holdingsSignature]);
+
+  const trendData = history12M && history12M.length > 0
+    ? sliceHistoryByTimeframe(history12M, timeframe, totalInvested, totalCurrentValue)
+    : buildBaselineTrendData(investments, timeframe, totalInvested, totalCurrentValue);
 
   // Calculate dynamic Y-axis bounds so the chart has proper breathing room
   const allValues = trendData.flatMap((d) => [d.invested, d.current]);
@@ -623,6 +637,11 @@ export const PortfolioTrendChart: React.FC<TrendChartProps> = ({
             >
               {isPositive ? '+' : ''}{returnsPercent.toFixed(2)}%
             </span>
+            {viewMode === 'trend' && isLoadingHistory && (
+              <span className="text-[9px] font-mono font-bold text-neutral-500 uppercase animate-pulse">
+                Syncing history...
+              </span>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2 sm:gap-3 mt-1 text-[11px] font-mono font-bold text-neutral-600">
             <span>Valuation: <strong className="text-[#121212]">{isPrivacyMode ? '••••••' : `${currencySymbol}${totalCurrentValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}</strong></span>

@@ -116,6 +116,7 @@ export interface Investment {
   notes?: string;
   manualPrice?: boolean;
   manualPriceUpdatedAt?: number;
+  purchaseDate?: number;
   createdAt: number;
   updatedAt: number;
   returnsAmount?: number;

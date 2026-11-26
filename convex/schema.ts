@@ -112,6 +112,7 @@ export default defineSchema({
     notes: v.optional(v.string()),
     manualPrice: v.optional(v.boolean()), // true if user manually set/corrected NAV/CP
     manualPriceUpdatedAt: v.optional(v.number()), // timestamp of when manual price was set (expires next day)
+    purchaseDate: v.optional(v.number()), // Actual acquisition/purchase date timestamp (ms)
     createdAt: v.number(),
     updatedAt: v.number(),
   })

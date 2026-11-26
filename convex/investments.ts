@@ -453,6 +453,14 @@ export const getPortfolioSummary = query({
 // Verified live price caches (mfNavCache & stockPriceCache) are strictly updated by
 // authentic live quotes from Yahoo Finance and AMFI, never poisoned by unverified statement prices.
 
+function sanitizePurchaseDate(ts: number | null | undefined): number | undefined {
+  if (ts === null || ts === undefined) return undefined;
+  if (!Number.isFinite(ts) || ts < 0 || ts > Date.now() + 86_400_000) {
+    throw new Error("Invalid purchaseDate");
+  }
+  return ts;
+}
+
 export const add = mutation({
   args: {
     name: v.string(),
@@ -479,6 +487,7 @@ export const add = mutation({
     xirr: v.optional(v.string()),
     notes: v.optional(v.string()),
     broker: v.optional(v.string()),
+    purchaseDate: v.optional(v.union(v.number(), v.null())),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -568,6 +577,7 @@ export const add = mutation({
       sipDay: args.sipDay,
       xirr: args.xirr,
       notes: args.notes,
+      purchaseDate: sanitizePurchaseDate(args.purchaseDate),
       createdAt: Date.now(),
       updatedAt: Date.now(),
     });
@@ -608,6 +618,7 @@ export const batchAdd = mutation({
         sipDay: v.optional(v.number()),
         xirr: v.optional(v.string()),
         notes: v.optional(v.string()),
+        purchaseDate: v.optional(v.number()),
       })
     ),
   },
@@ -723,6 +734,7 @@ export const batchAdd = mutation({
             notes: item.notes || existing.notes,
             manualPrice: !autoSchemeCode && !item.ticker && (!autoIsin || !autoIsin.startsWith("INF")),
             manualPriceUpdatedAt: now,
+            purchaseDate: item.purchaseDate !== undefined ? sanitizePurchaseDate(item.purchaseDate) : existing.purchaseDate,
             importBatchId: batchId || existing.importBatchId,
             updatedAt: now,
           });
@@ -776,6 +788,7 @@ export const batchAdd = mutation({
           notes: item.notes,
           manualPrice: !isListed,
           manualPriceUpdatedAt: now,
+          purchaseDate: sanitizePurchaseDate(item.purchaseDate),
           createdAt: now,
           updatedAt: now,
         });
@@ -978,6 +991,7 @@ export const update = mutation({
     xirr: v.optional(v.string()),
     notes: v.optional(v.string()),
     broker: v.optional(v.string()),
+    purchaseDate: v.optional(v.union(v.number(), v.null())),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -1025,57 +1039,14 @@ export const update = mutation({
       xirr: args.xirr,
       notes: args.notes,
       manualPrice: Boolean(resolvedPrice && resolvedPrice > 0),
+      purchaseDate:
+        args.purchaseDate === null
+          ? undefined
+          : args.purchaseDate !== undefined
+            ? sanitizePurchaseDate(args.purchaseDate)
+            : existing.purchaseDate,
       updatedAt: now,
     });
-
-    // CRITICAL: Synchronize cache DB with the user's manual correction
-    if (resolvedPrice && resolvedPrice > 0) {
-      if (args.assetType === "mutual_fund" || (args.assetType === "gold" && /fund/i.test(args.name))) {
-        const cleanKey = normalizeMfSearchKey(args.name);
-        const schemeCode = autoSchemeCode || 0;
-        const existingCache = autoIsin
-          ? await ctx.db.query("mfNavCache").withIndex("by_isin", (q) => q.eq("isin", autoIsin)).first()
-          : schemeCode > 0
-            ? await ctx.db.query("mfNavCache").withIndex("by_scheme_code", (q) => q.eq("schemeCode", schemeCode)).first()
-            : await ctx.db.query("mfNavCache").withIndex("by_search_key", (q) => q.eq("searchKey", cleanKey)).first();
-        if (existingCache) {
-          await ctx.db.patch(existingCache._id, {
-            nav: resolvedPrice,
-            schemeCode: schemeCode > 0 ? schemeCode : existingCache.schemeCode,
-            schemeName: args.name.trim(),
-            lastFetchedAt: now,
-          });
-        } else {
-          await ctx.db.insert("mfNavCache", {
-            schemeCode,
-            schemeName: args.name.trim(),
-            nav: resolvedPrice,
-            navDate: getLatestExpectedMfNavDate(),
-            searchKey: cleanKey,
-            isin: autoIsin,
-            lastFetchedAt: now,
-          });
-        }
-      } else {
-        const searchKey = normalizeStockSearchKey(args.name);
-        const symbol = args.ticker ?? existing.ticker ?? args.name.trim().toUpperCase();
-        const existingCache = autoIsin
-          ? await ctx.db.query("stockPriceCache").withIndex("by_isin", (q) => q.eq("isin", autoIsin)).first()
-          : await ctx.db.query("stockPriceCache").withIndex("by_symbol", (q) => q.eq("symbol", symbol)).first();
-        if (existingCache) {
-          await ctx.db.patch(existingCache._id, { price: resolvedPrice, lastFetchedAt: now });
-        } else {
-          await ctx.db.insert("stockPriceCache", {
-            isin: autoIsin,
-            symbol,
-            name: args.name.trim(),
-            price: resolvedPrice,
-            searchKey,
-            lastFetchedAt: now,
-          });
-        }
-      }
-    }
 
     return { success: true };
   },
@@ -6462,6 +6433,302 @@ export const internalSyncMfMidday1230Job = internalAction({
 
     console.log(`[Midday MF 12:30 PM] Midday NAV processing completed (updated: ${updatedCount}). Moving straight to night job.`);
     return { success: true, count: updatedCount };
+  },
+});
+
+interface HistoricalPricePoint {
+  ts: number;
+  price: number;
+}
+
+function parseMfApiDate(dateStr: string): number | null {
+  const parts = dateStr.trim().split("-");
+  if (parts.length !== 3) return null;
+  const day = parseInt(parts[0], 10);
+  const month = parseInt(parts[1], 10);
+  const year = parseInt(parts[2], 10);
+  if (isNaN(day) || isNaN(month) || isNaN(year)) return null;
+  // End of trading day in IST (18:29:59 UTC = 23:59:59 IST)
+  return Date.UTC(year, month - 1, day, 18, 29, 59, 999);
+}
+
+function findClosestPriorPrice(series: HistoricalPricePoint[], targetTs: number): number | null {
+  if (!series || series.length === 0) return null;
+  const maxStaleMs = 45 * 24 * 60 * 60 * 1000;
+  let lo = 0;
+  let hi = series.length - 1;
+  let bestIdx = -1;
+
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (series[mid].ts <= targetTs) {
+      bestIdx = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  if (bestIdx === -1) return null;
+  if (targetTs - series[bestIdx].ts > maxStaleMs) return null;
+  return series[bestIdx].price;
+}
+
+function extractCryptoTicker(inv: { ticker?: string; name: string }): string | null {
+  if (inv.ticker) {
+    const clean = inv.ticker.trim().toUpperCase().replace(/-(INR|USD|USDT)$/i, "");
+    if (/^[A-Z0-9]{2,10}$/.test(clean)) return clean;
+  }
+  const upper = inv.name.toUpperCase();
+  const known: Record<string, string> = {
+    BITCOIN: "BTC", BTC: "BTC",
+    ETHEREUM: "ETH", ETH: "ETH",
+    SOLANA: "SOL", SOL: "SOL",
+    RIPPLE: "XRP", XRP: "XRP",
+    DOGECOIN: "DOGE", DOGE: "DOGE",
+    CARDANO: "ADA", ADA: "ADA",
+    POLYGON: "MATIC", MATIC: "MATIC",
+    POLKADOT: "DOT", DOT: "DOT",
+    LITECOIN: "LTC", LTC: "LTC",
+    BINANCE: "BNB", BNB: "BNB",
+    AVALANCHE: "AVAX", AVAX: "AVAX",
+    CHAINLINK: "LINK", LINK: "LINK",
+  };
+  for (const [k, v] of Object.entries(known)) {
+    if (upper.includes(k)) return v;
+  }
+  return null;
+}
+
+async function fetchYahoo1YSeries(symbol: string): Promise<HistoricalPricePoint[]> {
+  if (!/^[A-Z0-9.\-^=]{1,24}$/i.test(symbol)) return [];
+  try {
+    const res = await fetch(
+      `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=1y`,
+      { headers: STANDARD_HEADERS, signal: AbortSignal.timeout(5000) }
+    );
+    if (!res.ok) return [];
+    const data = await res.json();
+    const result = data?.chart?.result?.[0];
+    const timestamps: number[] = result?.timestamp || [];
+    const closes: Array<number | null> = result?.indicators?.quote?.[0]?.close || [];
+    const points: HistoricalPricePoint[] = [];
+    for (let i = 0; i < timestamps.length; i++) {
+      const c = closes[i];
+      if (typeof c === "number" && isFinite(c) && c > 0) {
+        points.push({ ts: timestamps[i] * 1000, price: c });
+      }
+    }
+    points.sort((a, b) => a.ts - b.ts);
+    return points;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchMf1YSeries(schemeCode: number): Promise<HistoricalPricePoint[]> {
+  if (!Number.isInteger(schemeCode) || schemeCode <= 0) return [];
+  try {
+    const res = await fetch(`https://api.mfapi.in/mf/${schemeCode}`, {
+      headers: STANDARD_HEADERS,
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return [];
+    const json = await res.json();
+    const rows: Array<{ date?: string; nav?: string }> = json?.data || [];
+    const cutoff = Date.now() - 400 * 24 * 60 * 60 * 1000;
+    const points: HistoricalPricePoint[] = [];
+    for (const row of rows) {
+      if (!row.date || !row.nav) continue;
+      const ts = parseMfApiDate(row.date);
+      const nav = parseFloat(row.nav);
+      if (ts !== null && ts >= cutoff && isFinite(nav) && nav > 0) {
+        points.push({ ts, price: nav });
+      }
+    }
+    points.sort((a, b) => a.ts - b.ts);
+    return points;
+  } catch {
+    return [];
+  }
+}
+
+export const getPortfolioHistory = action({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+
+    const investments: any[] = await ctx.runQuery(
+      internal.investments.internalListInvestments,
+      { userId }
+    );
+
+    const now = new Date();
+    const nowMs = now.getTime();
+    const MONTHS = 12;
+
+    if (!investments || investments.length === 0) {
+      return { points: [], liveMatchedCount: 0, totalCount: 0 };
+    }
+
+    // Deduplicate external historical lookups
+    const mfCodes = new Set<number>();
+    const stockTickers = new Set<string>();
+    const cryptoSymbols = new Set<string>();
+
+    for (const inv of investments) {
+      if (!inv.units || inv.units <= 0) continue;
+      if ((inv.assetType === "mutual_fund" || inv.assetType === "gold") && inv.schemeCode) {
+        mfCodes.add(inv.schemeCode);
+      } else if (inv.ticker && (inv.assetType === "stocks" || inv.assetType === "gold")) {
+        stockTickers.add(inv.ticker);
+      } else if (inv.assetType === "crypto") {
+        const sym = extractCryptoTicker(inv);
+        if (sym) cryptoSymbols.add(sym);
+      }
+    }
+
+    const mfSeriesMap = new Map<number, HistoricalPricePoint[]>();
+    const stockSeriesMap = new Map<string, HistoricalPricePoint[]>();
+    const cryptoSeriesMap = new Map<string, HistoricalPricePoint[]>();
+
+    const tasks: Promise<void>[] = [];
+
+    for (const code of mfCodes) {
+      tasks.push(
+        fetchMf1YSeries(code).then((series) => {
+          if (series.length > 0) mfSeriesMap.set(code, series);
+        })
+      );
+    }
+
+    for (const ticker of stockTickers) {
+      tasks.push(
+        fetchYahoo1YSeries(ticker).then((series) => {
+          if (series.length > 0) stockSeriesMap.set(ticker, series);
+        })
+      );
+    }
+
+    let sharedUsdInrPromise: Promise<HistoricalPricePoint[]> | null = null;
+    const getUsdInrSeries = () => {
+      if (!sharedUsdInrPromise) sharedUsdInrPromise = fetchYahoo1YSeries("USDINR=X");
+      return sharedUsdInrPromise;
+    };
+
+    for (const sym of cryptoSymbols) {
+      tasks.push(
+        (async () => {
+          const inrSeries = await fetchYahoo1YSeries(`${sym}-INR`);
+          if (inrSeries.length > 0) {
+            cryptoSeriesMap.set(sym, inrSeries);
+            return;
+          }
+          const [usdSeries, fxSeries] = await Promise.all([
+            fetchYahoo1YSeries(`${sym}-USD`),
+            getUsdInrSeries(),
+          ]);
+          if (usdSeries.length > 0 && fxSeries.length > 0) {
+            const converted = usdSeries
+              .map((pt) => {
+                const fx = findClosestPriorPrice(fxSeries, pt.ts);
+                return fx ? { ts: pt.ts, price: pt.price * fx } : null;
+              })
+              .filter((x): x is HistoricalPricePoint => x !== null);
+            if (converted.length > 0) cryptoSeriesMap.set(sym, converted);
+          }
+        })()
+      );
+    }
+
+    await Promise.allSettled(tasks);
+
+    let liveMatchedCount = 0;
+    for (const inv of investments) {
+      if (!inv.units || inv.units <= 0) continue;
+      if (inv.schemeCode && mfSeriesMap.has(inv.schemeCode)) liveMatchedCount++;
+      else if (inv.ticker && stockSeriesMap.has(inv.ticker)) liveMatchedCount++;
+      else if (inv.assetType === "crypto") {
+        const sym = extractCryptoTicker(inv);
+        if (sym && cryptoSeriesMap.has(sym)) liveMatchedCount++;
+      }
+    }
+
+    const points = Array.from({ length: MONTHS }).map((_, idx) => {
+      const monthsAgo = MONTHS - 1 - idx;
+      const monthDate = new Date(
+        now.getFullYear(),
+        now.getMonth() - monthsAgo + 1,
+        0,
+        23,
+        59,
+        59,
+        999
+      );
+      const monthTs = monthDate.getTime();
+      const monthName = monthDate.toLocaleDateString("en-IN", { month: "short" });
+      const fullDate = monthDate.toLocaleDateString("en-IN", { month: "short", year: "numeric" });
+      const isCurrentMonth = monthsAgo === 0;
+
+      let invSum = 0;
+      let curSum = 0;
+
+      for (const inv of investments) {
+        if (inv.purchaseDate && inv.purchaseDate > monthTs) {
+          continue;
+        }
+
+        invSum += inv.investedAmount;
+
+        if (isCurrentMonth) {
+          curSum += inv.currentValue;
+          continue;
+        }
+
+        let histPrice: number | null = null;
+        if (inv.units && inv.units > 0) {
+          if (inv.schemeCode && mfSeriesMap.has(inv.schemeCode)) {
+            histPrice = findClosestPriorPrice(mfSeriesMap.get(inv.schemeCode)!, monthTs);
+          } else if (inv.ticker && stockSeriesMap.has(inv.ticker)) {
+            histPrice = findClosestPriorPrice(stockSeriesMap.get(inv.ticker)!, monthTs);
+          } else if (inv.assetType === "crypto") {
+            const sym = extractCryptoTicker(inv);
+            if (sym && cryptoSeriesMap.has(sym)) {
+              histPrice = findClosestPriorPrice(cryptoSeriesMap.get(sym)!, monthTs);
+            }
+          }
+        }
+
+        if (histPrice !== null && inv.units && inv.units > 0) {
+          curSum += inv.units * histPrice;
+        } else if (inv.purchaseDate && inv.purchaseDate < nowMs) {
+          const progress = Math.min(
+            1,
+            Math.max(0, (monthTs - inv.purchaseDate) / (nowMs - inv.purchaseDate))
+          );
+          curSum += inv.investedAmount + (inv.currentValue - inv.investedAmount) * progress;
+        } else {
+          curSum += inv.currentValue;
+        }
+      }
+
+      const invested = Math.round(invSum);
+      const current = Math.round(curSum);
+      return {
+        month: isCurrentMonth ? `${monthName} (Now)` : monthName,
+        fullDate: isCurrentMonth ? `${fullDate} (Current)` : fullDate,
+        invested,
+        current,
+        returns: current - invested,
+      };
+    });
+
+    return {
+      points,
+      liveMatchedCount,
+      totalCount: investments.length,
+    };
   },
 });
 

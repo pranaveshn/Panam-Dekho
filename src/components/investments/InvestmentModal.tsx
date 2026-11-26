@@ -45,12 +45,23 @@ export interface InvestmentModalProps {
     sipDay?: number;
     xirr?: string;
     notes?: string;
+    purchaseDate?: number | null;
     existingIdToMerge?: string;
   }) => Promise<void>;
   initialData?: Investment | null;
   currencySymbol?: string;
   existingInvestments?: Investment[];
   isTopUpMode?: boolean;
+}
+
+function formatLocalDateInput(ts?: number): string {
+  if (ts === undefined || !Number.isFinite(ts)) return '';
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
 }
 
 const ASSET_TYPES: { label: string; value: AssetType; colorVar: string; desc: string }[] = [
@@ -147,6 +158,7 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
   const [xirr, setXirr] = useState('');
   const [notes, setNotes] = useState('');
   const [broker, setBroker] = useState('');
+  const [purchaseDate, setPurchaseDate] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -211,6 +223,7 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
       setXirr(initialData.xirr || '');
       setNotes(initialData.notes || '');
       setBroker(initialData.broker || '');
+      setPurchaseDate(formatLocalDateInput(initialData.purchaseDate));
       setLivePrice(initialData.currentPrice || null);
       setLivePriceSymbol(initialData.name);
       setResolvedSchemeCode(initialData.schemeCode);
@@ -239,6 +252,7 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
       setXirr('');
       setNotes('');
       setBroker('');
+      setPurchaseDate('');
       setLivePrice(null);
       setLivePriceSymbol('');
       setResolvedSchemeCode(undefined);
@@ -635,6 +649,11 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
           sipDay: numSipDay,
           xirr: xirr.trim() || undefined,
           notes: notes.trim() || undefined,
+          purchaseDate: (() => {
+            if (!purchaseDate) return initialData ? null : undefined;
+            const parsed = new Date(`${purchaseDate}T12:00:00`).getTime();
+            return Number.isFinite(parsed) ? parsed : undefined;
+          })(),
         }),
         timeoutPromise,
       ]);
@@ -1279,6 +1298,21 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
                   style={{ color: livePrice ? '#05DF72' : undefined }}
                 />
               </div>
+            </div>
+
+            {/* Optional Purchase Date */}
+            <div className="flex flex-col gap-1">
+              <label className="text-[11px] font-black uppercase text-neutral-600 flex items-center justify-between">
+                <span>Purchase / Start Date (Optional)</span>
+                <span className="text-[9px] font-bold text-neutral-400 lowercase">used for growth timeline</span>
+              </label>
+              <input
+                type="date"
+                value={purchaseDate}
+                max={formatLocalDateInput(Date.now())}
+                onChange={(e) => setPurchaseDate(e.target.value)}
+                className="neo-input py-1.5 px-2.5 text-xs font-mono font-bold"
+              />
             </div>
 
             {/* Recurring SIP Section */}
