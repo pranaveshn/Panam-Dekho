@@ -110,6 +110,14 @@ export const StatementModal: React.FC<StatementModalProps> = ({
       return;
     }
 
+    const escapeHtml = (val: unknown): string =>
+      String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
     const statementHtml = `
       <!DOCTYPE html>
       <html>
@@ -224,8 +232,8 @@ export const StatementModal: React.FC<StatementModalProps> = ({
             <div class="brand-title">PanamDekho</div>
             <div class="brand-subtitle">Official Account Statement · Panam Dekho</div>
             <div style="margin-top: 10px; font-size: 12px; font-weight: bold;">
-              Account Holder: ${user?.name || 'Authorized Account'}<br />
-              Email: ${user?.email || 'N/A'}
+              Account Holder: ${escapeHtml(user?.name || 'Authorized Account')}<br />
+              Email: ${escapeHtml(user?.email || 'N/A')}
             </div>
           </div>
           <div style="text-align: right;">
@@ -286,11 +294,11 @@ export const StatementModal: React.FC<StatementModalProps> = ({
               .map(
                 (row) => `
               <tr>
-                <td class="mono">${row.date}</td>
-                <td class="mono">${row.refId}</td>
+                <td class="mono">${escapeHtml(row.date)}</td>
+                <td class="mono">${escapeHtml(row.refId)}</td>
                 <td>
-                  <strong>${row.title}</strong>
-                  <div style="font-size: 10px; color: #666;">${row.category}${row.notes ? ' · ' + row.notes : ''}</div>
+                  <strong>${escapeHtml(row.title)}</strong>
+                  <div style="font-size: 10px; color: #666;">${escapeHtml(row.category)}${row.notes ? ' · ' + escapeHtml(row.notes) : ''}</div>
                 </td>
                 <td class="text-right mono text-red">${row.debit ? '-' + currencySymbol + row.debit.toLocaleString(undefined, { minimumFractionDigits: 2 }) : '-'}</td>
                 <td class="text-right mono text-green">${row.credit ? '+' + currencySymbol + row.credit.toLocaleString(undefined, { minimumFractionDigits: 2 }) : '-'}</td>

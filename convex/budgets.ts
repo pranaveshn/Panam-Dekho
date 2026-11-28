@@ -157,7 +157,7 @@ export const create = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
 
-    if (args.amount < 1 && (!args.initialLoadedAmount || args.initialLoadedAmount < 1)) {
+    if (!Number.isFinite(args.amount) || (args.amount < 1 && (!args.initialLoadedAmount || !Number.isFinite(args.initialLoadedAmount) || args.initialLoadedAmount < 1))) {
       throw new Error("Budget limit or loaded amount must be at least 1");
     }
 
@@ -165,10 +165,13 @@ export const create = mutation({
     const now = Date.now();
     const isRecurring = args.isRecurring !== undefined ? args.isRecurring : (args.recurrence !== 'one_time');
 
-    // If source wallet is chosen with auto-deduct enabled, deduct initial pool immediately
-    if (args.sourceWalletId && args.autoDeductFromWallet) {
+    // Verify source wallet ownership if provided
+    if (args.sourceWalletId) {
       const wallet = await ctx.db.get(args.sourceWalletId);
-      if (wallet && wallet.userId === userId) {
+      if (!wallet || wallet.userId !== userId) {
+        throw new Error("Source wallet not found or unauthorized");
+      }
+      if (args.autoDeductFromWallet) {
         await ctx.db.patch(args.sourceWalletId, {
           balance: wallet.balance - initialLoaded,
           updatedAt: now,

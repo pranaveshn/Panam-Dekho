@@ -1,5 +1,6 @@
 import { query, mutation, action, internalQuery, internalMutation, internalAction } from "./_generated/server";
 import { api, internal } from "./_generated/api";
+import { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 
@@ -3264,7 +3265,7 @@ export const internalPurgeStaleMfCache = internalMutation({
 /**
  * Purges defunct schemes (any record with navDate > 45 days old or invalid/stale NAV).
  */
-export const internalPurgeDeadMfCache = mutation({
+export const internalPurgeDeadMfCache = internalMutation({
   args: {},
   handler: async (ctx) => {
     const all = await ctx.db.query("mfNavCache").collect();
@@ -3283,7 +3284,7 @@ export const internalPurgeDeadMfCache = mutation({
   },
 });
 
-export const purgeCorruptMfCache = action({
+export const purgeCorruptMfCache = internalAction({
   args: {},
   handler: async (ctx) => {
     return await ctx.runMutation(internal.investments.internalPurgeDeadMfCache, {});
@@ -3855,7 +3856,7 @@ export const internalVerifyAndCleanMfCacheJob = internalAction({
 
     // 3. Fully sync and reconcile all active portfolio holdings with official live market prices
     try {
-      await ctx.runAction(selfApi.investments.syncLiveMarketPrices, { force: true });
+      await ctx.runAction(selfApi.investments.internalSyncLiveMarketPrices, { force: true });
     } catch (err) {
       console.warn("[CronVerify] Error in syncLiveMarketPrices:", err);
     }
@@ -3939,7 +3940,7 @@ export const internalSyncMfApi6xDailyJob = internalAction({
 
       // 3. Fully sync and reconcile active holdings with live values
       try {
-        await ctx.runAction(selfApi.investments.syncLiveMarketPrices, { force: false });
+        await ctx.runAction(selfApi.investments.internalSyncLiveMarketPrices, { force: false });
       } catch (err) {
         console.warn("[MfApi6xDaily] Error in syncLiveMarketPrices:", err);
       }
@@ -4349,18 +4350,16 @@ async function getOrFetchStockPriceWithCache(
   return null;
 }
 
-export const syncLiveMarketPrices = action({
+async function runSyncLiveMarketPrices(
+  ctx: any,
   args: {
-    userId: v.optional(v.id("users")),
-    investmentIds: v.optional(v.array(v.id("investments"))),
-    force: v.optional(v.boolean()),
-    assetTypes: v.optional(v.array(v.string())),
-  },
-  handler: async (ctx, args) => {
-    let userId = args.userId;
-    if (!userId) {
-      userId = (await getAuthUserId(ctx)) ?? undefined;
-    }
+    userId?: Id<"users">;
+    investmentIds?: Id<"investments">[];
+    force?: boolean;
+    assetTypes?: string[];
+  }
+) {
+    const userId = args.userId;
 
     if (args.investmentIds && args.investmentIds.length === 0) {
       return { success: true, count: 0, updates: [] };
@@ -4767,6 +4766,30 @@ export const syncLiveMarketPrices = action({
     }
 
     return { success: true, count: updates.length, updates };
+}
+
+export const internalSyncLiveMarketPrices = internalAction({
+  args: {
+    userId: v.optional(v.id("users")),
+    investmentIds: v.optional(v.array(v.id("investments"))),
+    force: v.optional(v.boolean()),
+    assetTypes: v.optional(v.array(v.string())),
+  },
+  handler: async (ctx, args) => {
+    return await runSyncLiveMarketPrices(ctx, args);
+  },
+});
+
+export const syncLiveMarketPrices = action({
+  args: {
+    investmentIds: v.optional(v.array(v.id("investments"))),
+    force: v.optional(v.boolean()),
+    assetTypes: v.optional(v.array(v.string())),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+    return await runSyncLiveMarketPrices(ctx, { ...args, userId });
   },
 });
 
@@ -4775,13 +4798,13 @@ export const syncLiveMarketPrices = action({
  * Iterates all user investments, ensures ISIN, schemeCode, and ticker are populated,
  * refreshes stockPriceCache and mfNavCache, and returns detailed metrics.
  */
-export const migrateAndRefreshCacheDb = action({
+export const migrateAndRefreshCacheDb = internalAction({
   args: {
     force: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     // 1. Sync live market prices for all investments across all users
-    const syncRes = await ctx.runAction(selfApi.investments.syncLiveMarketPrices, {
+    const syncRes = await ctx.runAction(internal.investments.internalSyncLiveMarketPrices, {
       force: args.force ?? true,
     });
 
@@ -4813,6 +4836,8 @@ export const fetchLivePrice = action({
     force: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
     const { name, assetType, notes, isin, schemeCode, ticker, statementPrice, force } = args;
     if (!name || name.trim().length < 2) return null;
 
@@ -4887,6 +4912,11 @@ export const fetchBatchLivePrices = action({
     force: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+    if (args.items.length > 100) {
+      throw new Error("Batch price lookup limited to 100 items per request");
+    }
     const results: Record<
       string,
       {
@@ -5069,7 +5099,9 @@ export const searchMarketAssets = action({
     assetType: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const q = args.query.trim();
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+    const q = args.query.trim().slice(0, 100);
     if (!q || q.length < 2) return { mutualFunds: [], stocks: [] };
 
     const results: {
@@ -5488,6 +5520,8 @@ export const getMarketIndices = action({
     force: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
     const indices = [
       { key: "nifty50", symbol: "^NSEI", name: "NIFTY 50", googleTicker: "NIFTY_50:INDEXNSE" },
       { key: "sensex", symbol: "^BSESN", name: "SENSEX", googleTicker: "SENSEX:INDEXBOM" },
@@ -5956,7 +5990,7 @@ export const internalSyncMarketClose315Job = internalAction({
     await ctx.runAction(selfApi.investments.getMarketIndices, { force: true });
 
     // 2. Sync all users' active holdings into cache DB
-    const res = await ctx.runAction(selfApi.investments.syncLiveMarketPrices, { force: true });
+    const res = await ctx.runAction(selfApi.investments.internalSyncLiveMarketPrices, { force: true });
 
     // 3. Store pending status for today so 3:25 PM can verify
     await ctx.runMutation(internal.investments.internalUpsertStockPriceCache, {
@@ -6059,7 +6093,7 @@ export const internalSyncMarketClose325Job = internalAction({
     // Prices shifted during closing auction: update cache DB now and let 3:30 PM finalize
     console.log("[MarketClose 3:25 PM] Price movement detected between 3:15 and 3:25 PM. Updating cache DB; 3:30 PM will finalize.");
     await ctx.runAction(selfApi.investments.getMarketIndices, { force: true });
-    const res = await ctx.runAction(selfApi.investments.syncLiveMarketPrices, { force: true });
+    const res = await ctx.runAction(selfApi.investments.internalSyncLiveMarketPrices, { force: true });
 
     await ctx.runMutation(internal.investments.internalUpsertStockPriceCache, {
       symbol: "__MARKET_CLOSE_STATUS__",
@@ -6100,7 +6134,7 @@ export const internalSyncMarketClose330Job = internalAction({
 
     console.log("[MarketClose 3:30 PM] Prices differed at 3:25 PM. Running final 3:30 PM closing sync...");
     await ctx.runAction(selfApi.investments.getMarketIndices, { force: true });
-    const res = await ctx.runAction(selfApi.investments.syncLiveMarketPrices, { force: true });
+    const res = await ctx.runAction(selfApi.investments.internalSyncLiveMarketPrices, { force: true });
 
     await ctx.runMutation(internal.investments.internalUpsertStockPriceCache, {
       symbol: "__MARKET_CLOSE_STATUS__",
@@ -6207,7 +6241,7 @@ export const internalSyncMfMidday1200Job = internalAction({
       await ctx.runMutation(internal.investments.internalSyncHoldingsFromMfCache, {});
 
       try {
-        await ctx.runAction(selfApi.investments.syncLiveMarketPrices, { force: true });
+        await ctx.runAction(selfApi.investments.internalSyncLiveMarketPrices, { force: true });
       } catch (err) {
         console.warn("[Midday MF 12:00 PM] Error in syncLiveMarketPrices:", err);
       }
@@ -6332,7 +6366,7 @@ export const internalSyncMfMidday1215Job = internalAction({
       await ctx.runMutation(internal.investments.internalSyncHoldingsFromMfCache, {});
 
       try {
-        await ctx.runAction(selfApi.investments.syncLiveMarketPrices, { force: true });
+        await ctx.runAction(selfApi.investments.internalSyncLiveMarketPrices, { force: true });
       } catch (err) {
         console.warn("[Midday MF 12:15 PM] Error in syncLiveMarketPrices:", err);
       }
@@ -6418,7 +6452,7 @@ export const internalSyncMfMidday1230Job = internalAction({
       await ctx.runMutation(internal.investments.internalSyncHoldingsFromMfCache, {});
 
       try {
-        await ctx.runAction(selfApi.investments.syncLiveMarketPrices, { force: true });
+        await ctx.runAction(selfApi.investments.internalSyncLiveMarketPrices, { force: true });
       } catch (err) {
         console.warn("[Midday MF 12:30 PM] Error in syncLiveMarketPrices:", err);
       }

@@ -122,8 +122,8 @@ export const add = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
 
-    if (args.amount <= 0) {
-      throw new Error("Amount must be greater than 0");
+    if (!Number.isFinite(args.amount) || args.amount <= 0) {
+      throw new Error("Amount must be a finite number greater than 0");
     }
 
     const now = Date.now();
@@ -132,30 +132,39 @@ export const add = mutation({
     // Apply wallet balance change
     if (args.walletId) {
       const wallet = await ctx.db.get(args.walletId);
-      if (wallet && wallet.userId === userId) {
-        if (args.type === "expense") {
-          await ctx.db.patch(args.walletId, {
-            balance: cleanBalance(wallet.balance - cleanAmount),
-            updatedAt: now,
-          });
-        } else if (args.type === "income") {
-          await ctx.db.patch(args.walletId, {
-            balance: cleanBalance(wallet.balance + cleanAmount),
-            updatedAt: now,
-          });
-        } else if (args.type === "transfer" && args.transferToWalletId) {
-          const destWallet = await ctx.db.get(args.transferToWalletId);
-          if (destWallet && destWallet.userId === userId) {
-            await ctx.db.patch(args.walletId, {
-              balance: cleanBalance(wallet.balance - cleanAmount),
-              updatedAt: now,
-            });
-            await ctx.db.patch(args.transferToWalletId, {
-              balance: cleanBalance(destWallet.balance + cleanAmount),
-              updatedAt: now,
-            });
-          }
+      if (!wallet || wallet.userId !== userId) {
+        throw new Error("Wallet not found or unauthorized");
+      }
+      if (args.type === "expense") {
+        await ctx.db.patch(args.walletId, {
+          balance: cleanBalance(wallet.balance - cleanAmount),
+          updatedAt: now,
+        });
+      } else if (args.type === "income") {
+        await ctx.db.patch(args.walletId, {
+          balance: cleanBalance(wallet.balance + cleanAmount),
+          updatedAt: now,
+        });
+      } else if (args.type === "transfer" && args.transferToWalletId) {
+        const destWallet = await ctx.db.get(args.transferToWalletId);
+        if (!destWallet || destWallet.userId !== userId) {
+          throw new Error("Destination wallet not found or unauthorized");
         }
+        await ctx.db.patch(args.walletId, {
+          balance: cleanBalance(wallet.balance - cleanAmount),
+          updatedAt: now,
+        });
+        await ctx.db.patch(args.transferToWalletId, {
+          balance: cleanBalance(destWallet.balance + cleanAmount),
+          updatedAt: now,
+        });
+      }
+    }
+
+    if (args.budgetId) {
+      const budget = await ctx.db.get(args.budgetId);
+      if (!budget || budget.userId !== userId) {
+        throw new Error("Budget not found or unauthorized");
       }
     }
 
@@ -197,13 +206,24 @@ export const update = mutation({
       throw new Error("Transaction not found or unauthorized");
     }
 
+    if (!Number.isFinite(args.amount) || args.amount <= 0) {
+      throw new Error("Amount must be a finite number greater than 0");
+    }
+
+    if (args.budgetId) {
+      const budget = await ctx.db.get(args.budgetId);
+      if (!budget || budget.userId !== userId) {
+        throw new Error("Budget not found or unauthorized");
+      }
+    }
+
     const now = Date.now();
     const newAmount = Math.abs(args.amount);
 
     // 1. Revert previous wallet impact
     if (oldTx.walletId) {
       const oldWallet = await ctx.db.get(oldTx.walletId);
-      if (oldWallet) {
+      if (oldWallet && oldWallet.userId === userId) {
         if (oldTx.type === "expense") {
           await ctx.db.patch(oldTx.walletId, {
             balance: cleanBalance(oldWallet.balance + oldTx.amount),
@@ -220,7 +240,7 @@ export const update = mutation({
             balance: cleanBalance(oldWallet.balance + oldTx.amount),
             updatedAt: now,
           });
-          if (oldDest) {
+          if (oldDest && oldDest.userId === userId) {
             await ctx.db.patch(oldTx.transferToWalletId, {
               balance: cleanBalance(oldDest.balance - oldTx.amount),
               updatedAt: now,
@@ -233,30 +253,32 @@ export const update = mutation({
     // 2. Apply new wallet impact
     if (args.walletId) {
       const newWallet = await ctx.db.get(args.walletId);
-      if (newWallet) {
-        if (args.type === "expense") {
-          await ctx.db.patch(args.walletId, {
-            balance: cleanBalance(newWallet.balance - newAmount),
-            updatedAt: now,
-          });
-        } else if (args.type === "income") {
-          await ctx.db.patch(args.walletId, {
-            balance: cleanBalance(newWallet.balance + newAmount),
-            updatedAt: now,
-          });
-        } else if (args.type === "transfer" && args.transferToWalletId) {
-          const newDest = await ctx.db.get(args.transferToWalletId);
-          await ctx.db.patch(args.walletId, {
-            balance: cleanBalance(newWallet.balance - newAmount),
-            updatedAt: now,
-          });
-          if (newDest) {
-            await ctx.db.patch(args.transferToWalletId, {
-              balance: cleanBalance(newDest.balance + newAmount),
-              updatedAt: now,
-            });
-          }
+      if (!newWallet || newWallet.userId !== userId) {
+        throw new Error("Wallet not found or unauthorized");
+      }
+      if (args.type === "expense") {
+        await ctx.db.patch(args.walletId, {
+          balance: cleanBalance(newWallet.balance - newAmount),
+          updatedAt: now,
+        });
+      } else if (args.type === "income") {
+        await ctx.db.patch(args.walletId, {
+          balance: cleanBalance(newWallet.balance + newAmount),
+          updatedAt: now,
+        });
+      } else if (args.type === "transfer" && args.transferToWalletId) {
+        const newDest = await ctx.db.get(args.transferToWalletId);
+        if (!newDest || newDest.userId !== userId) {
+          throw new Error("Destination wallet not found or unauthorized");
         }
+        await ctx.db.patch(args.walletId, {
+          balance: cleanBalance(newWallet.balance - newAmount),
+          updatedAt: now,
+        });
+        await ctx.db.patch(args.transferToWalletId, {
+          balance: cleanBalance(newDest.balance + newAmount),
+          updatedAt: now,
+        });
       }
     }
 

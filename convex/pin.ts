@@ -21,6 +21,21 @@ function generateSalt(): string {
     .join("");
 }
 
+const MAX_PIN_ATTEMPTS = 5;
+const LOCKOUT_DURATION_MS = 60_000;
+
+function getLockoutRemainingMs(
+  failedAttempts: number | undefined,
+  lastFailedAttemptAt: number | undefined,
+  now: number
+): number {
+  if (!failedAttempts || failedAttempts < MAX_PIN_ATTEMPTS || !lastFailedAttemptAt) {
+    return 0;
+  }
+  const remaining = LOCKOUT_DURATION_MS - (now - lastFailedAttemptAt);
+  return remaining > 0 ? remaining : 0;
+}
+
 /**
  * Returns whether PIN lock is enabled and current auto-lock settings.
  */
@@ -35,12 +50,19 @@ export const getPinStatus = query({
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .unique();
 
+    const lockoutRemainingMs = getLockoutRemainingMs(
+      security?.failedAttempts,
+      security?.lastFailedAttemptAt,
+      Date.now()
+    );
+
     return {
       pinEnabled: security?.pinEnabled ?? false,
       pinLength: (security?.pinLength ?? 6) as 4 | 6,
       autoLockTimeoutMs: security?.autoLockTimeoutMs ?? 300000,
       failedAttempts: security?.failedAttempts ?? 0,
-      isLockedOut: false, // No artificial 60-second lockout
+      isLockedOut: lockoutRemainingMs > 0,
+      lockoutRemainingMs,
     };
   },
 });
@@ -57,6 +79,10 @@ export const setPin = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
+
+    if (args.autoLockTimeoutMs !== undefined && (!Number.isFinite(args.autoLockTimeoutMs) || args.autoLockTimeoutMs < 0 || args.autoLockTimeoutMs > 86_400_000)) {
+      throw new Error("Invalid auto-lock timeout");
+    }
 
     const pinLen = args.pinLength ?? (args.pin.length === 4 ? 4 : 6);
     if (pinLen === 4 && !/^\d{4}$/.test(args.pin)) {
@@ -121,35 +147,57 @@ export const verifyPin = mutation({
       return { success: true, message: "PIN lock not enabled" };
     }
 
+    const now = Date.now();
+    const lockoutRemainingMs = getLockoutRemainingMs(
+      security.failedAttempts,
+      security.lastFailedAttemptAt,
+      now
+    );
+    if (lockoutRemainingMs > 0) {
+      const waitSecs = Math.ceil(lockoutRemainingMs / 1000);
+      return {
+        success: false,
+        isLockedOut: true,
+        lockoutRemainingMs,
+        failedAttempts: security.failedAttempts,
+        message: `Too many failed attempts. Try again in ${waitSecs}s`,
+      };
+    }
+
     const testHash = await hashPin(args.pin, security.pinSalt);
     if (testHash === security.pinHash) {
       // Reset failed attempts on success
       await ctx.db.patch(security._id, {
         failedAttempts: 0,
-        updatedAt: Date.now(),
+        updatedAt: now,
       });
       return { success: true };
     } else {
-      // If last failed attempt was more than 60 seconds ago, reset to start fresh
-      const isStale = security.lastFailedAttemptAt && (Date.now() - security.lastFailedAttemptAt > 60000);
+      // Reset counter if previous failure window already expired
+      const isStale = security.lastFailedAttemptAt && (now - security.lastFailedAttemptAt > LOCKOUT_DURATION_MS);
       const currentFailed = isStale ? 0 : (security.failedAttempts || 0);
       const newFailed = currentFailed + 1;
       await ctx.db.patch(security._id, {
         failedAttempts: newFailed,
-        lastFailedAttemptAt: Date.now(),
-        updatedAt: Date.now(),
+        lastFailedAttemptAt: now,
+        updatedAt: now,
       });
+      const isNowLockedOut = newFailed >= MAX_PIN_ATTEMPTS;
       return {
         success: false,
+        isLockedOut: isNowLockedOut,
+        lockoutRemainingMs: isNowLockedOut ? LOCKOUT_DURATION_MS : 0,
         failedAttempts: newFailed,
-        message: `Incorrect PIN (Attempt ${newFailed})`,
+        message: isNowLockedOut
+          ? `Too many failed attempts. Locked for ${LOCKOUT_DURATION_MS / 1000}s`
+          : `Incorrect PIN (Attempt ${newFailed}/${MAX_PIN_ATTEMPTS})`,
       };
     }
   },
 });
 
 /**
- * Resets failed attempts counter when lock screen opens or user requests fresh attempt cycle
+ * Resets failed attempts counter only after any active lockout window has expired.
  */
 export const resetFailedAttempts = mutation({
   args: {},
@@ -163,6 +211,14 @@ export const resetFailedAttempts = mutation({
       .unique();
 
     if (security && security.failedAttempts > 0) {
+      const lockoutRemainingMs = getLockoutRemainingMs(
+        security.failedAttempts,
+        security.lastFailedAttemptAt,
+        Date.now()
+      );
+      if (lockoutRemainingMs > 0) {
+        return { success: false, isLockedOut: true, lockoutRemainingMs };
+      }
       await ctx.db.patch(security._id, {
         failedAttempts: 0,
         updatedAt: Date.now(),
@@ -192,15 +248,34 @@ export const disablePin = mutation({
       return { success: true };
     }
 
+    const now = Date.now();
+    const lockoutRemainingMs = getLockoutRemainingMs(
+      security.failedAttempts,
+      security.lastFailedAttemptAt,
+      now
+    );
+    if (lockoutRemainingMs > 0) {
+      const waitSecs = Math.ceil(lockoutRemainingMs / 1000);
+      throw new Error(`Too many failed attempts. Try again in ${waitSecs}s`);
+    }
+
     const testHash = await hashPin(args.currentPin, security.pinSalt);
     if (testHash !== security.pinHash) {
+      const isStale = security.lastFailedAttemptAt && (now - security.lastFailedAttemptAt > LOCKOUT_DURATION_MS);
+      const currentFailed = isStale ? 0 : (security.failedAttempts || 0);
+      const newFailed = currentFailed + 1;
+      await ctx.db.patch(security._id, {
+        failedAttempts: newFailed,
+        lastFailedAttemptAt: now,
+        updatedAt: now,
+      });
       throw new Error("Incorrect current PIN");
     }
 
     await ctx.db.patch(security._id, {
       pinEnabled: false,
       failedAttempts: 0,
-      updatedAt: Date.now(),
+      updatedAt: now,
     });
 
     return { success: true };
@@ -217,6 +292,10 @@ export const setAutoLockTimeout = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
+
+    if (!Number.isFinite(args.autoLockTimeoutMs) || args.autoLockTimeoutMs < 0 || args.autoLockTimeoutMs > 86_400_000) {
+      throw new Error("Invalid auto-lock timeout");
+    }
 
     const security = await ctx.db
       .query("userSecurity")

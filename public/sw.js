@@ -60,7 +60,7 @@ self.addEventListener('fetch', (event) => {
           return response;
         })
         .catch(() => {
-          return caches.match('/index.html') || caches.match('/');
+          return caches.match('/index.html').then((res) => res || caches.match('/'));
         })
     );
     return;
