@@ -44,8 +44,8 @@ const STOCK_HEADER_PATTERNS = {
   sector: /^(sector|industry|theme)$/i,
 };
 
-const ETF_KEYWORDS_REGEX = /\b(etf|bees|\w+bees|exchange\s*traded\s*fund|gold\s*etf|silver\s*etf|nifty\s*bees|junior\s*bees|liquid\s*bees|mon100|cpse\s*etf|bharat\s*22|navi\s*nifty|kotak\s*nv20|uti\s*nifty|hangseng\s*bees|it\s*bees|bank\s*bees|infra\s*bees|psubank\s*bees|gold1|silver1|goldcase|silvercase|goldshare|setfgold|hdfcgold|icicigold|sbigold|axisgold|nippon\s*gold|nippon\s*silver)\b/i;
-const SGB_REGEX = /\b(sovereign\s*gold\s*bond|sgb\s*\d|sgb)\b/i;
+const ETF_KEYWORDS_REGEX = /\b(etf|ietf|bees|\w+bees|exchange\s*traded\s*fund|gold\s*etf|silver\s*etf|nifty\s*bees|junior\s*bees|liquid\s*bees|mon100|mom100|mafang|cpse\s*etf|bharat\s*22|navi\s*nifty|kotak\s*nv20|uti\s*nifty|hangseng\s*bees|it\s*bees|bank\s*bees|infra\s*bees|psubank\s*bees|ebbetf\w*|gold1|silver1|goldcase|silvercase|goldshare|setfgold|setfsilver|hdfcgold|hdfcsilver|icicigold|icicisilv\w*|sbigold|sbisilver|axisgold|axisilver|axissilver|tatagold|tatsilv|kotakgold|kotaksilv|utigold|utisilver|miraegold|miraesilver|dspsilver|quangold|bslgoldetf|silvretf)\b/i;
+const SGB_REGEX = /\b(sovereign\s*gold\s*bond|sgb\s*\d*|sgb[a-z0-9]*)\b/i;
 const REIT_REGEX = /\b(reit|invit|embassy\s*office|mindspace|brookfield\s*india|powergrid\s*invit|nexus\s*select)\b/i;
 
 /**
@@ -60,10 +60,16 @@ export function classifyEquitySubType(name: string, symbol?: string): { assetTyp
   if (REIT_REGEX.test(combined)) {
     return { assetType: 'real_estate', subType: 'Real Estate & REITs', isEtf: false };
   }
-  if (/gold\s*etf|gold\s*bees|goldbees|gold1|goldcase|goldshare|setfgold|hdfcgold|icicigold|sbigold|axisgold|nippon.*gold/i.test(combined)) {
+  if (
+    (/\bgold\b/i.test(combined) && !/\b(goldman|golden)\b/i.test(combined)) ||
+    /(goldbees|goldietf|goldcase|goldshare|setfgold|gold1|axisgold|hdfcgold|icicigold|sbigold|kotakgold|tatagold|utigold|miraegold|quangold|bslgoldetf)/i.test(combined)
+  ) {
     return { assetType: 'gold', subType: 'Gold ETF', isEtf: true };
   }
-  if (/silver\s*etf|silver\s*bees|silverbees|silver1|silvercase|hdfcsilver|icicisilver|sbisilver|axissilver|nippon.*silver/i.test(combined)) {
+  if (
+    /\bsilver\b/i.test(combined) ||
+    /(silverbees|silverietf|silvercase|silver1|silvretf|axissilver|axisilver|hdfcsilver|icicisilv|sbisilver|kotaksilv|tatsilv|utisilver|dspsilver|miraesilver)/i.test(combined)
+  ) {
     return { assetType: 'gold', subType: 'Silver ETF', isEtf: true };
   }
   if (ETF_KEYWORDS_REGEX.test(combined)) {

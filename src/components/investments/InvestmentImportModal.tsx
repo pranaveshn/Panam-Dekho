@@ -91,6 +91,7 @@ const GRANULAR_ASSET_TYPES: { label: string; assetType: AssetType; subType: stri
   { label: 'Hybrid Mutual Fund', assetType: 'mutual_fund', subType: 'Hybrid Mutual Fund' },
   { label: 'Debt Mutual Fund', assetType: 'mutual_fund', subType: 'Debt Mutual Fund' },
   { label: 'Stock / Equity', assetType: 'stocks', subType: 'Stock / Equity' },
+  { label: 'Index ETF', assetType: 'stocks', subType: 'Index ETF' },
   { label: 'Gold ETF', assetType: 'gold', subType: 'Gold ETF' },
   { label: 'Gold Mutual Fund', assetType: 'gold', subType: 'Gold Mutual Fund' },
   { label: 'Silver ETF', assetType: 'gold', subType: 'Silver ETF' },
@@ -260,6 +261,7 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
   const [importSyncMode, setImportSyncMode] = useState<'update_by_name' | 'append'>('update_by_name');
   const [valuesAsOfDate, setValuesAsOfDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [tableFilter, setTableFilter] = useState<'all' | 'warnings' | 'no_ticker' | 'changes'>('all');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | AssetType>('all');
   const [tickerSearchRowId, setTickerSearchRowId] = useState<string | null>(null);
   const [tickerSearchQuery, setTickerSearchQuery] = useState('');
   const [tickerSearchResults, setTickerSearchResults] = useState<{ mutualFunds: any[]; stocks: any[] }>({ mutualFunds: [], stocks: [] });
@@ -311,6 +313,7 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
     setManualCurCol(-1);
     setManualIsinCol(-1);
     setTableFilter('all');
+    setCategoryFilter('all');
     setTickerSearchRowId(null);
     setTickerSearchQuery('');
     setTickerSearchResults({ mutualFunds: [], stocks: [] });
@@ -1185,17 +1188,29 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
   const warningCount = parsedHoldings.filter((h) => h.requiresReview || !h.isValid).length;
   const noTickerCount = parsedHoldings.filter(needsTicker).length;
 
+  const categoryCounts = useMemo(() => {
+    const counts: Partial<Record<AssetType, number>> = {};
+    for (const h of parsedHoldings) {
+      counts[h.assetType] = (counts[h.assetType] || 0) + 1;
+    }
+    return counts;
+  }, [parsedHoldings]);
+
   const filteredHoldings = useMemo(() => {
-    if (tableFilter === 'warnings') return parsedHoldings.filter((h) => h.requiresReview || !h.isValid);
-    if (tableFilter === 'no_ticker') return parsedHoldings.filter(needsTicker);
+    let list = parsedHoldings;
+    if (categoryFilter !== 'all') {
+      list = list.filter((h) => h.assetType === categoryFilter);
+    }
+    if (tableFilter === 'warnings') return list.filter((h) => h.requiresReview || !h.isValid);
+    if (tableFilter === 'no_ticker') return list.filter(needsTicker);
     if (tableFilter === 'changes') {
-      return parsedHoldings.filter((h) => {
+      return list.filter((h) => {
         const d = portfolioDiff.byId[h.id];
         return d && (d.status === 'new' || d.status === 'updated');
       });
     }
-    return parsedHoldings;
-  }, [parsedHoldings, tableFilter, portfolioDiff]);
+    return list;
+  }, [parsedHoldings, tableFilter, categoryFilter, portfolioDiff]);
 
   const handleBulkSetType = (label: string) => {
     const found = GRANULAR_ASSET_TYPES.find((t) => t.label === label);
@@ -1932,6 +1947,49 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
                   )}
                 </div>
               </div>
+
+              {/* Category Segmentation Pills */}
+              {Object.keys(categoryCounts).length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-neutral-200">
+                  <span className="text-[10px] font-black uppercase text-neutral-500">Category:</span>
+                  <button
+                    type="button"
+                    onClick={() => setCategoryFilter('all')}
+                    className={`px-2 py-0.5 text-[10px] font-black uppercase border cursor-pointer ${
+                      categoryFilter === 'all' ? 'bg-[#FFE600] text-[#121212] border-[#121212]' : 'bg-white text-neutral-700 border-neutral-300 hover:border-[#121212]'
+                    }`}
+                  >
+                    All ({parsedHoldings.length})
+                  </button>
+                  {(
+                    [
+                      { key: 'stocks', label: 'Stocks & ETFs' },
+                      { key: 'gold', label: 'Gold & Silver' },
+                      { key: 'mutual_fund', label: 'Mutual Funds' },
+                      { key: 'fd_rd', label: 'FD & Bonds' },
+                      { key: 'crypto', label: 'Crypto' },
+                      { key: 'ppf_epf', label: 'PPF & EPF' },
+                      { key: 'real_estate', label: 'Real Estate' },
+                      { key: 'other', label: 'Other' },
+                    ] as { key: AssetType; label: string }[]
+                  )
+                    .filter((cat) => (categoryCounts[cat.key] || 0) > 0)
+                    .map((cat) => (
+                      <button
+                        key={cat.key}
+                        type="button"
+                        onClick={() => setCategoryFilter(cat.key)}
+                        className={`px-2 py-0.5 text-[10px] font-black uppercase border cursor-pointer ${
+                          categoryFilter === cat.key
+                            ? 'bg-[#FFE600] text-[#121212] border-[#121212]'
+                            : 'bg-white text-neutral-700 border-neutral-300 hover:border-[#121212]'
+                        }`}
+                      >
+                        {cat.label} ({categoryCounts[cat.key]})
+                      </button>
+                    ))}
+                </div>
+              )}
             </div>
 
             {/* Table Header & Rows */}

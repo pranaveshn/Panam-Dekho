@@ -6061,7 +6061,7 @@ export const internalSyncMarketClose325Job = internalAction({
         );
 
         for (const inv of active.slice(0, 6)) {
-          if (inv.assetType === "stock" || inv.assetType === "gold") {
+          if (inv.assetType === "stocks" || inv.assetType === "gold") {
             const cached: any = await ctx.runQuery(internal.investments.internalGetCachedStockPrice, {
               symbol: inv.ticker,
               isin: inv.isin,
