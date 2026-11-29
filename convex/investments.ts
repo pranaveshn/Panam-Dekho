@@ -1389,6 +1389,7 @@ async function fetchStockQuote(
   const searchQueries: string[] = [];
   if (clean) searchQueries.push(clean);
   const etfNormalized = clean
+    .replace(/^[A-Z0-9]+AMC\s*[-–—]\s*/i, "")
     .replace(/^.*?\bMUTUAL\s+FUND\s*[-–—:]\s*/i, "")
     .replace(/\bEXCHANGE\s+TRADED\s+FUND\b/gi, "ETF")
     .replace(/\s+/g, " ")

@@ -81,12 +81,19 @@ export const INDIAN_ISIN_REGEX = /\b(IN[A-Z0-9]{10})\b/i;
 export const MUTUAL_FUND_ISIN_REGEX = /\b(INF[A-Z0-9]{9})\b/i;
 export const EQUITY_ISIN_REGEX = /\b(INE[A-Z0-9]{9})\b/i;
 
-const ETF_SGB_REGEX = /\b(etf|ietf|bees|\w+bees|exchange\s*traded\s*fund|sgb\s*\d*|sovereign\s*gold\s*bond)\b|(goldbees|goldietf|goldcase|goldshare|setfgold|gold1|goldetf|egold|qgoldhalf|ivzingold|licmfgold|licnfgold|idbigold|relgold|axisgold|hdfcgold|icicigold|sbigold|kotakgold|tatagold|utigold|miraegold|quangold|bslgoldetf|silverbees|silverietf|silvercase|silver1|silvretf|axissilver|axisilver|hdfcsilver|icicisilv|sbisilver|kotaksilv|tatsilv|utisilver|dspsilver|miraesilver)/i;
-const GOLD_COMMODITY_REGEX = /\b(gold|sgb|sovereign\s*gold)\b|(goldbees|goldietf|goldcase|goldshare|setfgold|gold1|goldetf|egold|qgoldhalf|ivzingold|licmfgold|licnfgold|idbigold|relgold|axisgold|hdfcgold|icicigold|sbigold|kotakgold|tatagold|utigold|miraegold|quangold|bslgoldetf)/i;
-const SILVER_COMMODITY_REGEX = /\b(silver)\b|(silverbees|silverietf|silvercase|silver1|silvretf|axissilver|axisilver|hdfcsilver|icicisilv|sbisilver|kotaksilv|tatsilv|utisilver|dspsilver|miraesilver)/i;
+const ETF_SGB_REGEX = /\b(etf|ietf|bees|\w+bees|exchange\s*traded\s*fund|sgb\s*\d*|sovereign\s*gold\s*bond)\b|[a-z0-9]+amc\s*[-–—]|(?:gold|silv)/i;
+const GOLD_COMMODITY_REGEX = /(?:gold|sgb|sovereign\s*gold)/i;
+const SILVER_COMMODITY_REGEX = /(?:silver|silve|silv)/i;
 
 export function isEtfOrSgbName(text: string): boolean {
-  return Boolean(text && ETF_SGB_REGEX.test(text));
+  if (!text) return false;
+  if (/\b(direct\s*growth|regular\s*growth|direct\s*plan|regular\s*plan|idcw)\b/i.test(text) && !/\b(etf|ietf|bees)\b/i.test(text)) {
+    return false;
+  }
+  if (/\b(goldman|golden)\b/i.test(text) && !/\b(etf|ietf|bees|gold\s*etf|gold\s*bees)\b/i.test(text)) {
+    return false;
+  }
+  return ETF_SGB_REGEX.test(text);
 }
 
 const MAJOR_AMCS: { name: string; aliases: string[] }[] = [

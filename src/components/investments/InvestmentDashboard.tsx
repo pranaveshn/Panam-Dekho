@@ -320,16 +320,6 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
               <NeoButton
                 variant="outline"
                 size="md"
-                onClick={() => handleSyncLiveMarket(false)}
-                disabled={isSyncingNav}
-                className="flex items-center justify-center gap-1.5 bg-[#00F0FF] hover:bg-[#38F4FF] text-[#121212] flex-1 sm:flex-initial"
-              >
-                <RefreshCw size={15} strokeWidth={2.5} className={isSyncingNav ? 'animate-spin' : ''} />
-                <span>{isSyncingNav ? 'Syncing...' : 'Sync Market'}</span>
-              </NeoButton>
-              <NeoButton
-                variant="outline"
-                size="md"
                 onClick={onOpenImportModal}
                 title="Import Holdings (Ctrl+U)"
                 className="flex items-center justify-center gap-1.5 bg-white flex-1 sm:flex-initial"
@@ -580,19 +570,11 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
             )}
           </div>
 
-          {/* Right side: Holdings Count and Live Sync */}
+          {/* Right side: Holdings Count */}
           <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-neutral-100">
-            <span className="text-[11px] font-mono font-black px-2 py-1 bg-neutral-100 border border-neutral-300 text-neutral-800 whitespace-nowrap shadow-neo-sm">
+            <span className="text-[11px] font-mono font-black px-2.5 py-1 bg-neutral-100 border border-neutral-300 text-neutral-800 whitespace-nowrap">
               {filteredInvestments.length} {filteredInvestments.length === 1 ? 'holding' : 'holdings'}
             </span>
-            <button
-              onClick={() => handleSyncLiveMarket(false)}
-              disabled={isSyncingNav}
-              className="p-1.5 bg-[#00F0FF] hover:bg-[#38F4FF] text-[#121212] border border-[#121212] shadow-neo-sm active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition-all cursor-pointer"
-              title="Sync Real Market NAVs & Prices"
-            >
-              <RefreshCw size={14} strokeWidth={2.5} className={isSyncingNav ? 'animate-spin' : ''} />
-            </button>
           </div>
         </div>
 

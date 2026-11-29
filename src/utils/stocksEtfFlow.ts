@@ -61,17 +61,14 @@ export function classifyEquitySubType(name: string, symbol?: string): { assetTyp
     return { assetType: 'real_estate', subType: 'Real Estate & REITs', isEtf: false };
   }
   const hasGoldman = /\b(goldman|golden)\b/i.test(combined);
-  const hasExplicitGoldEtf = /\b(gold\s*etf|gold\s*bees)\b/i.test(combined) || /(goldbees|goldietf|goldcase|goldshare|setfgold|gold1|goldetf|egold|qgoldhalf|ivzingold|licmfgold|licnfgold|idbigold|relgold|axisgold|hdfcgold|icicigold|sbigold|kotakgold|tatagold|utigold|miraegold|quangold|bslgoldetf)/i.test(combined);
-  if (hasExplicitGoldEtf || (/\bgold\b/i.test(combined) && !hasGoldman)) {
+  const hasExplicitGoldEtf = /\b(gold\s*etf|gold\s*bees)\b/i.test(combined);
+  if (hasExplicitGoldEtf || (/gold/i.test(combined) && !hasGoldman)) {
     return { assetType: 'gold', subType: 'Gold ETF', isEtf: true };
   }
-  if (
-    /\bsilver\b/i.test(combined) ||
-    /(silverbees|silverietf|silvercase|silver1|silvretf|axissilver|axisilver|hdfcsilver|icicisilv|sbisilver|kotaksilv|tatsilv|utisilver|dspsilver|miraesilver)/i.test(combined)
-  ) {
+  if (/silver|silve|silv/i.test(combined)) {
     return { assetType: 'gold', subType: 'Silver ETF', isEtf: true };
   }
-  if (ETF_KEYWORDS_REGEX.test(combined) || isEtfOrSgbName(combined)) {
+  if (ETF_KEYWORDS_REGEX.test(combined) || /[a-z0-9]+amc\s*[-–—]/i.test(combined) || isEtfOrSgbName(combined)) {
     return { assetType: 'stocks', subType: 'Index ETF', isEtf: true };
   }
 
@@ -185,8 +182,9 @@ export function extractStocksFromGrid(
 
         const { assetType, subType, isEtf } = classifyEquitySubType(rawName, rawSymbol);
 
-        // Skip mutual funds explicitly: they belong to Flow 2 (NEVER skip ETFs/SGBs even if name contains "Mutual Fund")
-        if (/\b(direct\s*growth|regular\s*growth|direct\s*plan|regular\s*plan|mutual\s*fund|amc|folio\s*no)\b/i.test(rawName) && !isEtf) {
+        // Only skip explicit Mutual Fund scheme rows inside a Stocks/Demat table (never skip ETFs, SGBs, or AMC-prefixed exchange tickers like AXISAMC-GOLDAXIS)
+        const isExplicitMfScheme = /\b(direct\s*growth|regular\s*growth|direct\s*plan|regular\s*plan|idcw|folio\s*no)\b/i.test(rawName);
+        if (isExplicitMfScheme && !isEtf) {
           continue;
         }
         // Skip non-equity assets (FD/PPF/EPF/NPS/Crypto): they belong to Flow 3
@@ -194,9 +192,8 @@ export function extractStocksFromGrid(
           continue;
         }
 
-        // In India, all ETFs (Gold ETF, Silver ETF, Nifty BeES) have INF... ISINs!
-        // Only defer INF... rows to Flow 2 (Mutual Funds) when they are NOT ETFs/SGBs.
-        if (extractedIsin && extractedIsin.startsWith('INF') && !isEtf) continue;
+        // Only defer INF... rows to Flow 2 if they are explicitly Mutual Fund schemes (not ETFs or Demat-listed holdings)
+        if (extractedIsin && extractedIsin.startsWith('INF') && isExplicitMfScheme && !isEtf) continue;
         const units = qtyCol !== -1 ? parseCleanNumber(dRow[qtyCol]) : undefined;
         let buyPrice = buyPriceCol !== -1 ? parseCleanNumber(dRow[buyPriceCol]) : undefined;
         let curPrice = curPriceCol !== -1 ? parseCleanNumber(dRow[curPriceCol]) : undefined;
@@ -229,7 +226,9 @@ export function extractStocksFromGrid(
         // Verify holding has valid value or positive quantity
         if (invested <= 0 && current <= 0 && (!units || units <= 0)) continue;
 
-        const resolvedTicker = formatStockTicker(rawSymbol || (extractCleanStockTicker(rawName).length <= 12 ? extractCleanStockTicker(rawName) : undefined));
+        const amcStrippedName = rawName.replace(/^[A-Z0-9]+AMC\s*[-–—]\s*/i, '').trim();
+        const candidateSym = rawSymbol || (extractCleanStockTicker(amcStrippedName).length <= 12 ? extractCleanStockTicker(amcStrippedName) : undefined);
+        const resolvedTicker = formatStockTicker(candidateSym);
         const detectedSector = rawSector || detectStockSector(rawName, resolvedTicker);
         const cleanName = rawName.replace(/\s+/g, ' ').trim();
 

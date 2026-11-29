@@ -1363,7 +1363,7 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
         onClose();
       }}
       title=""
-      maxWidth="xl"
+      maxWidth="2xl"
     >
       <div className="flex flex-col gap-4">
         
@@ -1815,52 +1815,51 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
               </div>
             )}
 
-            {/* FinBoom-Style Sync Mode, Statement Date, Diff Summary & Filters */}
-            <div className="bg-[#FFFDF5] border-2 border-[#121212] p-2.5 flex flex-col gap-2">
+            {/* Compact Controls Bar: Mode, Statement Date, Bulk Type & Category/Status Filters */}
+            <div className="bg-[#FFFDF5] border-2 border-[#121212] px-3 py-2 flex flex-col gap-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                {/* Mode Switch: Update by Name vs Append */}
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] font-black uppercase text-neutral-600">Mode:</span>
-                  <div className="inline-flex border border-[#121212] bg-white">
-                    <button
-                      type="button"
-                      onClick={() => setImportSyncMode('update_by_name')}
-                      className={`px-2 py-1 text-[10px] font-black uppercase cursor-pointer flex items-center gap-1 ${
-                        importSyncMode === 'update_by_name' ? 'bg-[#121212] text-white' : 'text-neutral-700 hover:bg-neutral-100'
-                      }`}
-                      title="Match existing holdings by ISIN, Scheme Code, Ticker or Name and update values"
-                    >
-                      <RefreshCw size={10} />
-                      Update by Name
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setImportSyncMode('append')}
-                      className={`px-2 py-1 text-[10px] font-black uppercase cursor-pointer ${
-                        importSyncMode === 'append' ? 'bg-[#121212] text-white' : 'text-neutral-700 hover:bg-neutral-100'
-                      }`}
-                      title="Add all rows as new holdings without updating existing ones"
-                    >
-                      Append
-                    </button>
-                  </div>
-                </div>
-
-                {/* Values as of Date */}
-                <div className="flex items-center gap-1.5">
-                  <label className="text-[10px] font-black uppercase text-neutral-600">Values as of:</label>
-                  <input
-                    type="date"
-                    value={valuesAsOfDate}
-                    onChange={(e) => setValuesAsOfDate(e.target.value)}
-                    className="px-1.5 py-0.5 border border-[#121212] bg-white text-[11px] font-bold text-[#121212]"
-                  />
-                </div>
-
-                {/* Bulk Set Type */}
-                {selectedCount > 0 && (
+                <div className="flex flex-wrap items-center gap-3">
+                  {/* Mode Switch */}
                   <div className="flex items-center gap-1.5">
-                    <span className="text-[10px] font-black uppercase text-neutral-600">Set Type ({selectedCount}):</span>
+                    <span className="text-[10px] font-black uppercase text-neutral-500">Mode</span>
+                    <div className="inline-flex border border-[#121212] bg-white">
+                      <button
+                        type="button"
+                        onClick={() => setImportSyncMode('update_by_name')}
+                        className={`px-2 py-0.5 text-[10px] font-black uppercase cursor-pointer flex items-center gap-1 ${
+                          importSyncMode === 'update_by_name' ? 'bg-[#121212] text-white' : 'text-neutral-700 hover:bg-neutral-100'
+                        }`}
+                        title="Match existing holdings by ISIN, Scheme Code, Ticker or Name and update values"
+                      >
+                        <RefreshCw size={10} />
+                        Update
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setImportSyncMode('append')}
+                        className={`px-2 py-0.5 text-[10px] font-black uppercase cursor-pointer ${
+                          importSyncMode === 'append' ? 'bg-[#121212] text-white' : 'text-neutral-700 hover:bg-neutral-100'
+                        }`}
+                        title="Add all rows as new holdings without updating existing ones"
+                      >
+                        Append
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Values as of Date */}
+                  <div className="flex items-center gap-1.5">
+                    <label className="text-[10px] font-black uppercase text-neutral-500">As of</label>
+                    <input
+                      type="date"
+                      value={valuesAsOfDate}
+                      onChange={(e) => setValuesAsOfDate(e.target.value)}
+                      className="px-1.5 py-0.5 border border-[#121212] bg-white text-[11px] font-bold text-[#121212]"
+                    />
+                  </div>
+
+                  {/* Bulk Set Type */}
+                  {selectedCount > 0 && (
                     <select
                       defaultValue=""
                       onChange={(e) => {
@@ -1869,97 +1868,41 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
                           e.target.value = '';
                         }
                       }}
-                      className="px-2 py-1 border border-[#121212] bg-white text-[10px] font-black uppercase cursor-pointer"
+                      className="px-2 py-0.5 border border-[#121212] bg-white text-[10px] font-black uppercase cursor-pointer"
+                      title={`Change asset type for ${selectedCount} selected row(s)`}
                     >
-                      <option value="">-- Bulk Set Type --</option>
+                      <option value="">Set Type ({selectedCount})...</option>
                       {GRANULAR_ASSET_TYPES.map((t) => (
                         <option key={t.label} value={t.label}>{t.label}</option>
                       ))}
                     </select>
-                  </div>
-                )}
-              </div>
+                  )}
+                </div>
 
-              {/* Changes vs Portfolio + Filter Pills */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-neutral-200">
-                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-black uppercase">
-                  <span className="text-neutral-500">Changes vs Portfolio:</span>
-                  <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 border border-emerald-300">
-                    +{portfolioDiff.newCount} New
-                  </span>
+                {/* Concise Diff Summary */}
+                <div className="flex items-center gap-1.5 text-[10px] font-black uppercase text-neutral-600">
+                  <span className="text-emerald-700">+{portfolioDiff.newCount} New</span>
                   {importSyncMode === 'update_by_name' && (
                     <>
-                      <span className="px-1.5 py-0.5 bg-blue-100 text-blue-800 border border-blue-300">
-                        ↻ {portfolioDiff.updatedCount} Updated
-                      </span>
-                      <span className="px-1.5 py-0.5 bg-neutral-100 text-neutral-700 border border-neutral-300">
-                        ✓ {portfolioDiff.unchangedCount} Unchanged
-                      </span>
-                      {portfolioDiff.notInFileCount > 0 && (
-                        <span className="px-1.5 py-0.5 bg-amber-50 text-amber-800 border border-amber-200" title="Existing holdings not in this file will be left alone">
-                          ○ {portfolioDiff.notInFileCount} Not in file (kept)
-                        </span>
-                      )}
+                      <span>·</span>
+                      <span className="text-blue-700">{portfolioDiff.updatedCount} Updated</span>
+                      <span>·</span>
+                      <span>{portfolioDiff.unchangedCount} Unchanged</span>
                     </>
                   )}
                 </div>
-
-                {/* Filter Pills */}
-                <div className="flex flex-wrap items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setTableFilter('all')}
-                    className={`px-2 py-0.5 text-[10px] font-black uppercase border cursor-pointer ${
-                      tableFilter === 'all' ? 'bg-[#121212] text-white border-[#121212]' : 'bg-white text-neutral-700 border-neutral-300 hover:border-[#121212]'
-                    }`}
-                  >
-                    All ({parsedHoldings.length})
-                  </button>
-                  {warningCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setTableFilter('warnings')}
-                      className={`px-2 py-0.5 text-[10px] font-black uppercase border cursor-pointer ${
-                        tableFilter === 'warnings' ? 'bg-amber-500 text-white border-amber-700' : 'bg-amber-50 text-amber-800 border-amber-300'
-                      }`}
-                    >
-                      Warnings ({warningCount})
-                    </button>
-                  )}
-                  {noTickerCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setTableFilter('no_ticker')}
-                      className={`px-2 py-0.5 text-[10px] font-black uppercase border cursor-pointer ${
-                        tableFilter === 'no_ticker' ? 'bg-red-600 text-white border-red-800' : 'bg-red-50 text-red-700 border-red-300'
-                      }`}
-                    >
-                      No Ticker ({noTickerCount})
-                    </button>
-                  )}
-                  {importSyncMode === 'update_by_name' && (portfolioDiff.newCount + portfolioDiff.updatedCount) > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setTableFilter('changes')}
-                      className={`px-2 py-0.5 text-[10px] font-black uppercase border cursor-pointer ${
-                        tableFilter === 'changes' ? 'bg-blue-600 text-white border-blue-800' : 'bg-blue-50 text-blue-800 border-blue-300'
-                      }`}
-                    >
-                      Changes ({portfolioDiff.newCount + portfolioDiff.updatedCount})
-                    </button>
-                  )}
-                </div>
               </div>
 
-              {/* Category Segmentation Pills */}
-              {Object.keys(categoryCounts).length > 1 && (
+              {/* Unified Category & Issue Filter Pills */}
+              {(Object.keys(categoryCounts).length > 1 || warningCount > 0 || noTickerCount > 0) && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-neutral-200">
-                  <span className="text-[10px] font-black uppercase text-neutral-500">Category:</span>
                   <button
                     type="button"
-                    onClick={() => setCategoryFilter('all')}
+                    onClick={() => { setCategoryFilter('all'); setTableFilter('all'); }}
                     className={`px-2 py-0.5 text-[10px] font-black uppercase border cursor-pointer ${
-                      categoryFilter === 'all' ? 'bg-[#FFE600] text-[#121212] border-[#121212]' : 'bg-white text-neutral-700 border-neutral-300 hover:border-[#121212]'
+                      categoryFilter === 'all' && tableFilter === 'all'
+                        ? 'bg-[#121212] text-white border-[#121212]'
+                        : 'bg-white text-neutral-700 border-neutral-300 hover:border-[#121212]'
                     }`}
                   >
                     All ({parsedHoldings.length})
@@ -1981,7 +1924,7 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
                       <button
                         key={cat.key}
                         type="button"
-                        onClick={() => setCategoryFilter(cat.key)}
+                        onClick={() => { setCategoryFilter(cat.key); setTableFilter('all'); }}
                         className={`px-2 py-0.5 text-[10px] font-black uppercase border cursor-pointer ${
                           categoryFilter === cat.key
                             ? 'bg-[#FFE600] text-[#121212] border-[#121212]'
@@ -1991,6 +1934,28 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
                         {cat.label} ({categoryCounts[cat.key]})
                       </button>
                     ))}
+                  {warningCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setTableFilter(tableFilter === 'warnings' ? 'all' : 'warnings')}
+                      className={`px-2 py-0.5 text-[10px] font-black uppercase border cursor-pointer ${
+                        tableFilter === 'warnings' ? 'bg-amber-500 text-white border-amber-700' : 'bg-amber-50 text-amber-800 border-amber-300'
+                      }`}
+                    >
+                      Warnings ({warningCount})
+                    </button>
+                  )}
+                  {noTickerCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setTableFilter(tableFilter === 'no_ticker' ? 'all' : 'no_ticker')}
+                      className={`px-2 py-0.5 text-[10px] font-black uppercase border cursor-pointer ${
+                        tableFilter === 'no_ticker' ? 'bg-red-600 text-white border-red-800' : 'bg-red-50 text-red-700 border-red-300'
+                      }`}
+                    >
+                      Needs Link ({noTickerCount})
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -2000,34 +1965,32 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
               <span>← Swipe table for Live Rates & P&L →</span>
               <span>{filteredHoldings.length} holdings</span>
             </div>
-            <div className="border-2 border-[#121212] bg-white overflow-x-auto max-h-[380px] overflow-y-auto overscroll-x-contain touch-scroll">
-              <table className="min-w-[700px] w-full text-left text-xs font-bold border-collapse">
-                <thead className="bg-[#121212] text-white sticky top-0 z-10 text-[11px] font-black uppercase tracking-wider">
+            <div className="border-2 border-[#121212] bg-white overflow-x-auto max-h-[55vh] overflow-y-auto overscroll-x-contain touch-scroll">
+              <table className="w-full text-left text-xs font-bold border-collapse">
+                <thead className="bg-[#121212] text-white sticky top-0 z-10 text-[10px] font-black uppercase tracking-wider">
                   <tr>
-                    <th className="p-2.5 w-8 text-center">
+                    <th className="py-2 px-2 w-7 text-center">
                       <input
                         type="checkbox"
                         checked={parsedHoldings.length > 0 && parsedHoldings.every((h) => h.selected)}
                         onChange={toggleSelectAll}
-                        className="w-4 h-4 accent-[#05DF72] cursor-pointer"
+                        className="w-3.5 h-3.5 accent-[#05DF72] cursor-pointer"
                       />
                     </th>
-                    <th className="p-2.5 w-8 text-center"></th>
-                    <th className="p-2.5 w-6 text-center">●</th>
-                    <th className="p-2.5 min-w-[200px]">NAME</th>
-                    <th className="p-2.5 min-w-[150px]">TYPE</th>
-                    <th className="p-2.5 text-right min-w-[105px]">INVESTED</th>
-                    <th className="p-2.5 text-right min-w-[105px]">CUR. VALUE</th>
-                    <th className="p-2.5 text-right min-w-[95px]">RETURNS</th>
-                    <th className="p-2.5 text-right min-w-[80px]">QTY</th>
-                    <th className="p-2.5 text-right min-w-[100px]">
+                    <th className="py-2 px-1 w-6 text-center"></th>
+                    <th className="py-2 px-1 w-5 text-center">●</th>
+                    <th className="py-2 px-2">NAME</th>
+                    <th className="py-2 px-2 w-36">TYPE</th>
+                    <th className="py-2 px-2 text-right w-24">INVESTED</th>
+                    <th className="py-2 px-2 text-right w-24">CUR. VALUE</th>
+                    <th className="py-2 px-2 text-right w-20">QTY</th>
+                    <th className="py-2 px-2 text-right w-24">
                       <div className="flex items-center justify-end gap-1">
                         <span>NAV / CMP</span>
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" title="Statement Price / AMFI NAV from file. Click 'Sync Live Prices' to update." />
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" title="Statement Price / AMFI NAV from file. Click 'Refresh' to update." />
                       </div>
                     </th>
-                    <th className="p-2.5 text-right min-w-[80px]">XIRR</th>
-                    <th className="p-2.5 w-8 text-center">✕</th>
+                    <th className="py-2 px-2 w-7 text-center">✕</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-200">
@@ -2042,31 +2005,31 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
                           }`}
                         >
                           {/* Checkbox */}
-                          <td className="p-2.5 text-center">
+                          <td className="py-1.5 px-2 text-center">
                             <input
                               type="checkbox"
                               checked={h.selected}
                               onChange={() => toggleItem(h.id)}
-                              className="w-4 h-4 accent-[#05DF72] cursor-pointer"
+                              className="w-3.5 h-3.5 accent-[#05DF72] cursor-pointer"
                             />
                           </td>
 
                           {/* Expand chevron */}
-                          <td className="p-2.5 text-center">
+                          <td className="py-1.5 px-1 text-center">
                             <button
                               type="button"
                               onClick={() => toggleRowExpansion(h.id)}
                               className="text-neutral-500 hover:text-black cursor-pointer"
-                              title="Toggle details"
+                              title="Toggle details (ISIN, Returns, XIRR, Notes)"
                             >
-                              {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                              {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                             </button>
                           </td>
 
                           {/* Status dot */}
-                          <td className="p-2.5 text-center">
+                          <td className="py-1.5 px-1 text-center">
                             <span
-                              className={`w-2.5 h-2.5 rounded-full inline-block ${
+                              className={`w-2 h-2 rounded-full inline-block ${
                                 h.resolutionStatus === 'EXACT' || h.isin
                                   ? 'bg-[#05DF72]'
                                   : h.requiresReview
@@ -2077,111 +2040,50 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
                                   ? 'bg-[#05DF72]'
                                   : 'bg-[#FF4343]'
                               }`}
-                              title={
-                                h.resolutionStatus === 'EXACT'
-                                  ? 'Exact Match'
-                                  : h.isin
-                                  ? `ISIN Verified: ${h.isin}`
-                                  : h.requiresReview
-                                  ? `Review required: ${(h.reviewReasons || []).join(', ') || 'Please verify details'}`
-                                  : h.isValid ? 'Valid entity' : 'Invalid entity'
-                              }
+                              title={[
+                                h.ticker ? `Ticker: ${h.ticker}` : '',
+                                h.schemeCode ? `AMFI: ${h.schemeCode}` : '',
+                                h.isin ? `ISIN: ${h.isin}` : '',
+                                h.requiresReview ? `Review: ${(h.reviewReasons || []).join(', ')}` : 'Valid',
+                              ].filter(Boolean).join(' · ')}
                             />
                           </td>
 
-                          {/* Name cell (editable) */}
-                          <td className="p-2.5">
-                            <input
-                              type="text"
-                              value={h.name}
-                              placeholder="Enter fund, stock or ticker name..."
-                              onChange={(e) => updateItemField(h.id, 'name', e.target.value)}
-                              className="w-full p-1 bg-transparent hover:bg-neutral-100 focus:bg-white border border-transparent hover:border-neutral-300 focus:border-[#121212] font-black text-xs text-[#121212]"
-                            />
-                            <div className="flex items-center flex-wrap gap-1.5 mt-0.5">
-                              {h.schemeCode && (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-blue-50 text-blue-700 border border-blue-200">
-                                  AMFI: {h.schemeCode}
-                                </span>
-                              )}
-                              {h.bseCode && (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-50 text-amber-800 border border-amber-300">
-                                  BSE: {h.bseCode}
-                                </span>
-                              )}
-                              {h.ticker && !h.ticker.endsWith('.BO') && (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-sky-50 text-sky-700 border border-sky-200">
-                                  {h.ticker.endsWith('.NS') ? `NSE: ${h.ticker.replace(/\.NS$/, '')}` : `Ticker: ${h.ticker}`}
-                                </span>
-                              )}
-                              {h.isin ? (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                  ISIN: {h.isin}
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-50 text-amber-700 border border-amber-200">
-                                  No ISIN
-                                </span>
-                              )}
+                          {/* Name cell (minimal single-line + optional action badge) */}
+                          <td className="py-1.5 px-2">
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={h.name}
+                                placeholder="Enter fund, stock or ticker name..."
+                                onChange={(e) => updateItemField(h.id, 'name', e.target.value)}
+                                className="w-full min-w-[140px] py-0.5 px-1 bg-transparent hover:bg-neutral-100 focus:bg-white border border-transparent hover:border-neutral-300 focus:border-[#121212] font-bold text-xs text-[#121212] truncate"
+                              />
                               {needsTicker(h) && (
                                 <button
                                   type="button"
                                   onClick={() => handleOpenTickerSearch(h)}
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-black bg-red-50 hover:bg-red-100 text-red-700 border border-red-300 cursor-pointer"
+                                  className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-black bg-red-50 hover:bg-red-100 text-red-700 border border-red-300 cursor-pointer"
                                   title="Search & link ticker or mutual fund scheme for live prices"
                                 >
                                   <Search size={9} />
-                                  No ticker · Link
+                                  Link
                                 </button>
                               )}
                               {diffInfo?.status === 'new' && (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
+                                <span className="shrink-0 px-1 py-0.5 text-[9px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
                                   NEW
                                 </span>
                               )}
                               {diffInfo?.status === 'updated' && (
                                 <span
-                                  className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black bg-blue-100 text-blue-800 border border-blue-300"
+                                  className="shrink-0 px-1 py-0.5 text-[9px] font-black bg-blue-100 text-blue-800 border border-blue-300"
                                   title={`Previous value: ₹${(diffInfo.oldVal || 0).toLocaleString('en-IN')}`}
                                 >
-                                  ↻ ₹{(diffInfo.oldVal || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })} → ₹{h.currentValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-                                </span>
-                              )}
-                              {diffInfo?.linkKept && (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200">
-                                  Link kept
-                                </span>
-                              )}
-                              {h.resolutionStatus === 'REVIEW_REQUIRED' ? (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
-                                  ⚠ Review Required
-                                </span>
-                              ) : h.resolutionStatus === 'UNRESOLVED' ? (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-red-100 text-red-700 border border-red-200">
-                                  ✕ Unresolved
-                                </span>
-                              ) : !h.isin && h.resolutionStatus === 'EXACT' ? (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#05DF72]/15 text-[#0B6B38] border border-[#05DF72]/40">
-                                  ✓ Exact Match
-                                </span>
-                              ) : null}
-                              {h.assetType === 'mutual_fund' && h.amc && (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200">
-                                  AMC: {h.amc}
-                                </span>
-                              )}
-                              {h.marketProvider && h.marketProvider !== 'UNRESOLVED' && (
-                                <span className="inline-flex items-center px-1 py-0.5 rounded text-[10px] font-bold bg-neutral-100 text-neutral-600 border border-neutral-300">
-                                  {h.marketProvider}: {h.marketIdentifier || 'Live'}
+                                  ↻ UPD
                                 </span>
                               )}
                             </div>
-                            {h.requiresReview && h.reviewReasons && h.reviewReasons.length > 0 && (
-                              <div className="text-[10px] font-bold text-amber-700 mt-1 flex items-center gap-1">
-                                <AlertCircle size={11} className="shrink-0" />
-                                <span>{h.reviewReasons.join(' • ')}</span>
-                              </div>
-                            )}
                           </td>
 
                           {/* Type dropdown cell */}
@@ -2228,21 +2130,8 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
                             />
                           </td>
 
-                          {/* Returns (P&L) cell */}
-                          <td className="p-2.5 text-right font-mono font-black text-xs">
-                            {(() => {
-                              const ret = h.returns !== undefined ? h.returns : cleanCurrency(h.currentValue - h.investedAmount);
-                              const isPos = ret >= 0;
-                              return (
-                                <span className={isPos ? 'text-[#0B6B38]' : 'text-[#DC2626]'}>
-                                  {isPos ? '+' : ''}₹{ret.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                </span>
-                              );
-                            })()}
-                          </td>
-
                           {/* Qty cell (editable) */}
-                          <td className="p-2.5 text-right font-mono text-xs font-bold text-neutral-700">
+                          <td className="py-1.5 px-2 text-right font-mono text-xs font-bold text-neutral-700">
                             <input
                               type="number"
                               step="any"
@@ -2312,28 +2201,15 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
                             })()}
                           </td>
 
-                          {/* XIRR cell (editable) */}
-                          <td className="p-2.5 text-right font-mono font-bold text-xs text-[#121212]">
-                            <input
-                              type="text"
-                              value={h.xirr ?? ''}
-                              placeholder="—"
-                              onChange={(e) =>
-                                updateItemField(h.id, 'xirr', e.target.value || undefined)
-                              }
-                              className="w-20 p-1 text-right font-mono font-bold text-xs border border-transparent hover:border-neutral-300 focus:border-[#121212] bg-transparent hover:bg-neutral-100 focus:bg-white text-[#121212]"
-                            />
-                          </td>
-
                           {/* Remove button */}
-                          <td className="p-2.5 text-center">
+                          <td className="py-1.5 px-2 text-center">
                             <button
                               type="button"
                               onClick={() => removeItem(h.id)}
                               className="text-neutral-400 hover:text-[#FF4343] cursor-pointer"
                               title="Remove row"
                             >
-                              <X size={14} />
+                              <X size={13} />
                             </button>
                           </td>
                         </tr>
@@ -2341,7 +2217,7 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
                         {/* Collapsible Row Details */}
                         {isExpanded && (
                           <tr className="bg-[#FFFDF5] border-b border-neutral-300 text-[11px]">
-                            <td colSpan={12} className="p-3 pl-12">
+                            <td colSpan={10} className="p-3 pl-10">
                               <div className="grid grid-cols-1 sm:grid-cols-4 xl:grid-cols-8 gap-3">
                                 <div>
                                   <label className="text-[10px] font-black uppercase text-neutral-500 block mb-0.5">
