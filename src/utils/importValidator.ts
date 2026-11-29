@@ -17,7 +17,7 @@
  */
 
 import { ParsedHolding, cleanCurrency } from './investmentParser';
-import { ResolutionConfidence } from './securityResolver';
+import { ResolutionConfidence, isEtfOrSgbName } from './securityResolver';
 
 export type ValidationSeverity = 'ERROR' | 'WARNING' | 'INFO';
 
@@ -179,7 +179,8 @@ export function validateHoldingRow(
 
   // 5. Asset Type & Identifier Consistency (Self-healing)
   const isEtfOrSgb =
-    /\b(etf|bees|sgb|gold\s*etf|silver\s*etf|index\s*etf)\b/i.test(`${holding.name} ${holding.subType || ''}`);
+    holding.assetType === 'gold' ||
+    isEtfOrSgbName(`${holding.name} ${holding.subType || ''} ${holding.ticker || ''}`);
 
   if (holding.isin && holding.isin.startsWith('INF') && !isEtfOrSgb) {
     if (holding.assetType !== 'mutual_fund') {

@@ -380,7 +380,7 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
             // Always resolve authentic identifiers without mutating statement values
             if (res.isin && !h.isin) h.isin = res.isin;
             if (res.schemeCode && !h.schemeCode) h.schemeCode = res.schemeCode;
-            if (res.symbol && !h.ticker) h.ticker = res.symbol;
+            if (res.symbol && !res.schemeCode && !h.ticker && !res.symbol.endsWith('_INR_G')) h.ticker = res.symbol;
 
             const cleanPrice = cleanNavPrice(res.price, h.assetType === 'mutual_fund');
             h.currentPrice = cleanPrice;
@@ -811,12 +811,12 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
       if (current === 0 && invested > 0) current = invested;
 
       if (invested > 0 || current > 0 || (units !== undefined && units > 0)) {
-        const isMf = rawName.toLowerCase().includes('fund') || rawName.toLowerCase().includes('scheme') || (isinVal && isinVal.startsWith('INF'));
+        const detected = detectDetailedAssetType(rawName, undefined, undefined, isinVal);
         newHoldings.push({
           id: `manual_${r}_${Date.now()}`,
           name: rawName,
-          assetType: isMf ? 'mutual_fund' : 'stocks',
-          subType: isMf ? 'Mutual Fund' : 'Stock / Equity',
+          assetType: detected.assetType,
+          subType: detected.subType,
           investedAmount: cleanCurrency(invested),
           currentValue: cleanCurrency(current),
           units: cleanUnits(units),
@@ -1076,7 +1076,7 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
         // Recalculate validity
         updated.isValid = Boolean(
           updated.name.trim() &&
-            (updated.currentValue > 0 || updated.investedAmount > 0 || (updated.currentPrice && updated.currentPrice > 0))
+            (updated.currentValue > 0 || updated.investedAmount > 0 || (updated.currentPrice && updated.currentPrice > 0) || (updated.units && updated.units > 0))
         );
         return updated;
       })
@@ -1183,7 +1183,10 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
   }, [parsedHoldings, existingInvestments, importSyncMode, selectedBroker]);
 
   const needsTicker = (h: ParsedHolding) =>
-    (h.assetType === 'stocks' || h.assetType === 'mutual_fund') && !h.ticker && !h.schemeCode && !h.isin;
+    (h.assetType === 'stocks' || h.assetType === 'mutual_fund' || (h.assetType === 'gold' && !/\b(digi|digital|physical|24k|22k)\b/i.test(h.name))) &&
+    !h.ticker &&
+    !h.schemeCode &&
+    !h.isin;
 
   const warningCount = parsedHoldings.filter((h) => h.requiresReview || !h.isValid).length;
   const noTickerCount = parsedHoldings.filter(needsTicker).length;

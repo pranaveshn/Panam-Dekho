@@ -768,8 +768,8 @@ export const batchAdd = mutation({
           unchangedCount++;
         }
       } else {
-        // Genuine new asset: insert
-        const isListed = Boolean(autoSchemeCode || item.ticker || (autoIsin && autoIsin.startsWith("INF")));
+      // Genuine new asset: insert
+        const isListed = Boolean(autoSchemeCode || item.ticker || (autoIsin && autoIsin.startsWith("INF")) || item.assetType === "gold");
         const safeNewVal = item.currentValue > 0 ? item.currentValue : (item.investedAmount > 0 ? item.investedAmount : 0);
         const id = await ctx.db.insert("investments", {
           userId,
@@ -1300,8 +1300,9 @@ async function fetchStockQuote(
   statementPrice?: number
 ): Promise<{ price: number; prevClose?: number; symbol?: string; isin?: string } | null> {
   // Guard: If this asset is clearly a mutual fund scheme, NEVER treat it as a stock!
+  const isEtfName = /\b(etf|ietf|bees|\w+bees|exchange\s*traded\s*fund|sgb\s*\d*)\b|(goldbees|goldietf|goldcase|gold1|axisgold|hdfcgold|icicigold|sbigold|kotakgold|tatagold|silverbees|silverietf|tatsilv|kotaksilv|icicisilv)/i.test(name);
   const isMutualFund = /\b(mutual\s*fund|index\s*fund|flexi\s*cap|mid\s*cap|small\s*cap|large\s*cap|balanced\s*advantage|liquid\s*fund|direct\s*fund|debt\s*fund|hybrid\s*fund|fof|fund\s*of\s*funds?|direct\s*plan|regular\s*plan|growth\s*plan|\bgrowth\b|\bdir\b|\breg\b)\b/i.test(name);
-  if (isMutualFund && !/\b(etf|\w*bees|bees)\b/i.test(name)) {
+  if (isMutualFund && !isEtfName) {
     return null;
   }
 
@@ -1354,8 +1355,8 @@ async function fetchStockQuote(
     }
   }
 
-  // 2. Extract BSE Scrip Code from combined notes or name (e.g. "BSE: 500325" or "500325")
-  const bseMatch = combined.match(/\b(?:bse|scrip|security|bse\s*code|scrip\s*code)?\s*[:#-]?\s*(5\d{5})\b/i);
+  // 2. Extract BSE Scrip Code ONLY when explicitly labeled (avoid matching folio/AMFI numbers)
+  const bseMatch = combined.match(/\b(?:bse|scrip|security|bse\s*code|scrip\s*code)\s*[:#-]?\s*(5\d{5})\b/i);
   if (bseMatch) {
     const bseCode = bseMatch[1];
     addCandidate(`${bseCode}.BO`, true);
@@ -1441,7 +1442,7 @@ async function fetchStockQuote(
       if (searchRes && searchRes.ok) {
         const data: any = await searchRes.json();
         for (const q of data?.quotes || []) {
-          if (!q.symbol || q.symbol.includes("=F") || q.symbol.startsWith("^")) continue;
+          if (!q.symbol || q.symbol.includes("=F") || q.symbol.startsWith("^") || /^0P0/i.test(q.symbol)) continue;
           const sym = q.symbol.toUpperCase();
           if (sym.endsWith(".BO")) {
             addCandidate(sym.replace(/\.BO$/, ".NS"), true);
@@ -4840,7 +4841,8 @@ async function resolveGoldAssetPrice(
 ): Promise<{ price: number; prevClose?: number; symbol?: string; isin?: string; schemeCode?: number; date?: string } | null> {
   const { name, notes, isin, ticker, schemeCode, statementPrice, force } = opts;
   const isDigitalOrPhysical = /\b(digi|digital|physical|24k|22k|coin|bar|bullion|mmtc|safegold|augmont)\b/i.test(name);
-  const isMf = Boolean(schemeCode) || (/\b(fund|fof|savings|direct|regular|growth|idcw)\b/i.test(name) && !/\b(etf|ietf|bees)\b/i.test(name));
+  const isEtf = /\b(etf|ietf|bees|\w+bees|exchange\s*traded\s*fund|sgb\s*\d*)\b|(goldbees|goldietf|goldcase|gold1|axisgold|hdfcgold|icicigold|sbigold|kotakgold|tatagold|silverbees|silverietf|tatsilv|kotaksilv|icicisilv)/i.test(name);
+  const isMf = !isEtf && (Boolean(schemeCode) || /\b(fund|fof|savings|direct|regular|growth|idcw)\b/i.test(name));
 
   // 1. Gold / Silver Mutual Funds -> AMFI NAV
   if (isMf) {
@@ -4976,8 +4978,9 @@ export const fetchLivePrice = action({
       });
     }
 
-    // If the name explicitly signals a mutual fund or has INF ISIN, prioritize AMFI even if categorized under stocks/other!
-    const isExplicitMf = isin?.startsWith("INF") || /\b(fund|funds|scheme|direct\s*growth|direct\s*plan|regular\s*growth|regular\s*plan|flexi\s*cap|mid\s*cap|small\s*cap|large\s*cap|elss|arbitrage|liquid|index\s*fund)\b/i.test(name);
+    // If the name explicitly signals a mutual fund or has INF ISIN (and is NOT an ETF), prioritize AMFI
+    const isEtfNameCheck = /\b(etf|ietf|bees|\w+bees|exchange\s*traded\s*fund|sgb\s*\d*)\b|(goldbees|goldietf|goldcase|gold1|axisgold|hdfcgold|icicigold|sbigold|kotakgold|tatagold|silverbees|silverietf|tatsilv|kotaksilv|icicisilv)/i.test(name);
+    const isExplicitMf = !isEtfNameCheck && (isin?.startsWith("INF") || /\b(fund|funds|scheme|direct\s*growth|direct\s*plan|regular\s*growth|regular\s*plan|flexi\s*cap|mid\s*cap|small\s*cap|large\s*cap|elss|arbitrage|liquid|index\s*fund)\b/i.test(name));
     if (isExplicitMf) {
       const mf = await getOrFetchMfNavWithCache(ctx, name, notes, { force, knownSchemeCode: schemeCode, knownIsin: isin, knownTicker: ticker, statementPrice });
       if (mf && mf.nav > 0) {

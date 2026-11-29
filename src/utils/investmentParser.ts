@@ -5,7 +5,7 @@ import { AssetType } from '../types';
 import { detectDetailedAssetType, detectStockSector, detectAmcFromText } from './liveMarketService';
 import { detectTablesInSheet, selectPrimaryTable, DetectedTable } from './tableDetector';
 import { mapHeadersToCanonical, CanonicalColumnMapping } from './columnMapper';
-import { resolveSecurityIdentity, ResolutionConfidence } from './securityResolver';
+import { resolveSecurityIdentity, ResolutionConfidence, isEtfOrSgbName } from './securityResolver';
 import { validateHoldingRow } from './importValidator';
 import { detectBrokerFromFile } from './brokerDirectory';
 import { extractStocksFromGrid, extractStocksFromPdfItems, PdfToken } from './stocksEtfFlow';
@@ -1036,8 +1036,9 @@ export function autoExtractHoldings(raw: RawFileContent): ParsedHolding[] {
         rawIsin = rawIsin.toUpperCase();
 
         const isMfIdentity = Boolean(
-          (rawIsin && rawIsin.startsWith('INF')) ||
-          /\b(fund|funds|scheme|direct\s*growth|direct\s*plan|regular\s*growth|regular\s*plan|flexi\s*cap|mid\s*cap|small\s*cap|large\s*cap|elss|arbitrage|liquid|index\s*fund)\b/i.test(rawName)
+          !isEtfOrSgbName(rawName) &&
+          ((rawIsin && rawIsin.startsWith('INF')) ||
+            /\b(fund|funds|scheme|direct\s*growth|direct\s*plan|regular\s*growth|regular\s*plan|flexi\s*cap|mid\s*cap|small\s*cap|large\s*cap|elss|arbitrage|liquid|index\s*fund)\b/i.test(rawName))
         );
         const isStockIdentity = Boolean(rawIsin && rawIsin.startsWith('INE'));
 

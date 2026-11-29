@@ -17,7 +17,7 @@
 
 import { ParsedHolding, RawFileContent, cleanCurrency, cleanNavPrice, cleanUnits, cleanXirr, parseCleanNumber, isPersonalInfo, isCASMetadata, isValidHoldingName, cleanSchemeName, isNonHoldingNoise } from './investmentParser';
 import { detectDetailedAssetType, detectAmcFromText } from './liveMarketService';
-import { extractValidIsin } from './securityResolver';
+import { extractValidIsin, isEtfOrSgbName } from './securityResolver';
 import { validateHoldingRow } from './importValidator';
 import { detectBrokerFromFile } from './brokerDirectory';
 import { PdfToken } from './stocksEtfFlow';
@@ -344,6 +344,8 @@ export function extractMutualFundsFromGrid(
 
         const rawName = String(dRow[nameCol] ?? '').trim();
         if (!rawName) continue;
+        // Never capture ETFs or SGBs in Mutual Funds flow; they belong to Flow 1
+        if (isEtfOrSgbName(rawName)) continue;
 
         if (/^(total|sub\s*total|grand\s*total|summary|disclaimer|net\s*worth|portfolio\s*total)/i.test(rawName)) break;
         if (isPersonalInfo(rawName)) continue;
@@ -552,6 +554,7 @@ export function extractMutualFundsFromPdfItems(
 
       const rawName = (cellsByType['name'] || []).join(' ').trim();
       if (!rawName || isNonHoldingNoise(rawName) || !isValidHoldingName(rawName)) continue;
+      if (isEtfOrSgbName(rawName)) continue;
 
       const isinText = (cellsByType['isin'] || []).join('');
       const extractedIsin = extractValidIsin(isinText) || extractValidIsin(dataLineText);

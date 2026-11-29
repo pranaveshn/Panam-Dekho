@@ -126,8 +126,7 @@ export function extractOtherAssetsFromGrid(
     const matrix = sheet.rows;
     if (!matrix || matrix.length < 2) continue;
 
-    const maxHeaderScan = Math.min(matrix.length, 60);
-    for (let r = 0; r < maxHeaderScan; r++) {
+    for (let r = 0; r < matrix.length - 1; r++) {
       const row = matrix[r];
       if (!row || row.length < 2) continue;
       const normCells = row.map(normalizeCell);

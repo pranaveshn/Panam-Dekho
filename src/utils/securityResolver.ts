@@ -81,6 +81,14 @@ export const INDIAN_ISIN_REGEX = /\b(IN[A-Z0-9]{10})\b/i;
 export const MUTUAL_FUND_ISIN_REGEX = /\b(INF[A-Z0-9]{9})\b/i;
 export const EQUITY_ISIN_REGEX = /\b(INE[A-Z0-9]{9})\b/i;
 
+const ETF_SGB_REGEX = /\b(etf|ietf|bees|\w+bees|exchange\s*traded\s*fund|sgb\s*\d*|sovereign\s*gold\s*bond)\b|(goldbees|goldietf|goldcase|goldshare|setfgold|gold1|goldetf|egold|qgoldhalf|ivzingold|licmfgold|licnfgold|idbigold|relgold|axisgold|hdfcgold|icicigold|sbigold|kotakgold|tatagold|utigold|miraegold|quangold|bslgoldetf|silverbees|silverietf|silvercase|silver1|silvretf|axissilver|axisilver|hdfcsilver|icicisilv|sbisilver|kotaksilv|tatsilv|utisilver|dspsilver|miraesilver)/i;
+const GOLD_COMMODITY_REGEX = /\b(gold|sgb|sovereign\s*gold)\b|(goldbees|goldietf|goldcase|goldshare|setfgold|gold1|goldetf|egold|qgoldhalf|ivzingold|licmfgold|licnfgold|idbigold|relgold|axisgold|hdfcgold|icicigold|sbigold|kotakgold|tatagold|utigold|miraegold|quangold|bslgoldetf)/i;
+const SILVER_COMMODITY_REGEX = /\b(silver)\b|(silverbees|silverietf|silvercase|silver1|silvretf|axissilver|axisilver|hdfcsilver|icicisilv|sbisilver|kotaksilv|tatsilv|utisilver|dspsilver|miraesilver)/i;
+
+export function isEtfOrSgbName(text: string): boolean {
+  return Boolean(text && ETF_SGB_REGEX.test(text));
+}
+
 const MAJOR_AMCS: { name: string; aliases: string[] }[] = [
   { name: 'HDFC Mutual Fund', aliases: ['hdfc mutual fund', 'hdfc mf', 'hdfc'] },
   { name: 'ICICI Prudential Mutual Fund', aliases: ['icici prudential', 'icici pru', 'icici mf', 'icici'] },
@@ -189,31 +197,43 @@ export function classifyAsset(
   const clean = name.toLowerCase();
   const cleanHints = `${hintType || ''} ${hintSubCat || ''}`.toLowerCase();
 
-  // 1. ISIN-based absolute classification
+  // 1. ISIN-based classification (Indian ETFs also have INF... ISINs, so check ETF/Gold/SGB first!)
   if (isin) {
     if (isin.startsWith('INF')) {
+      if (isEtfOrSgbName(`${clean} ${cleanHints}`)) {
+        if (SILVER_COMMODITY_REGEX.test(clean)) return { assetType: 'gold', subType: 'Silver ETF' };
+        if (GOLD_COMMODITY_REGEX.test(clean)) return { assetType: 'gold', subType: 'Gold ETF' };
+        return { assetType: 'etf', subType: 'Index ETF' };
+      }
       return { assetType: 'mutual_fund', subType: hintSubCat || 'Mutual Fund' };
     }
-    if (isin.startsWith('INE') || isin.startsWith('IN9')) {
-      // Check if it's an ETF or SGB before assuming equity
-      if (/\b(etf|bees|gold\s*etf|nifty\s*bees)\b/i.test(clean)) {
-        return { assetType: 'etf', subType: 'Exchange Traded Fund' };
-      }
+    if (isin.startsWith('INE') || isin.startsWith('IN9') || isin.startsWith('IN0')) {
       if (/\b(sgb|sovereign\s*gold\s*bond)\b/i.test(clean)) {
-        return { assetType: 'gold', subType: 'Sovereign Gold Bond' };
+        return { assetType: 'gold', subType: 'Sovereign Gold Bond (SGB)' };
+      }
+      if (isEtfOrSgbName(clean)) {
+        if (SILVER_COMMODITY_REGEX.test(clean)) return { assetType: 'gold', subType: 'Silver ETF' };
+        if (GOLD_COMMODITY_REGEX.test(clean)) return { assetType: 'gold', subType: 'Gold ETF' };
+        return { assetType: 'etf', subType: 'Index ETF' };
       }
       return { assetType: 'stocks', subType: hintSubCat || 'Equity' };
     }
   }
 
-  // 2. Sovereign Gold Bonds / Gold
-  if (/\b(sovereign\s*gold\s*bond|sgb\s*\d|sgb|digital\s*gold|24k\s*gold)\b/i.test(clean) || /\bgold\b/i.test(cleanHints)) {
-    return { assetType: 'gold', subType: 'Sovereign Gold Bond / Gold' };
+  // 2. Sovereign Gold Bonds / Gold & Silver ETFs
+  if (/\b(sovereign\s*gold\s*bond|sgb\s*\d*|digital\s*gold|24k\s*gold)\b/i.test(clean) || /\b(gold|silver)\b/i.test(cleanHints)) {
+    return { assetType: 'gold', subType: SILVER_COMMODITY_REGEX.test(clean) ? 'Silver ETF' : 'Gold ETF' };
+  }
+  if (SILVER_COMMODITY_REGEX.test(clean) && isEtfOrSgbName(clean)) {
+    return { assetType: 'gold', subType: 'Silver ETF' };
+  }
+  if (GOLD_COMMODITY_REGEX.test(clean) && isEtfOrSgbName(clean) && (!/\bgoldman\b/i.test(clean) || /\b(gold\s*etf|gold\s*bees|goldbees)\b/i.test(clean))) {
+    return { assetType: 'gold', subType: 'Gold ETF' };
   }
 
-  // 3. ETFs
-  if (/\b(etf|bees|\w+bees|exchange\s*traded\s*fund)\b/i.test(clean) || /\betf\b/i.test(cleanHints)) {
-    return { assetType: 'etf', subType: 'ETF' };
+  // 3. Index / Sector ETFs
+  if (isEtfOrSgbName(clean) || /\betf\b/i.test(cleanHints)) {
+    return { assetType: 'etf', subType: 'Index ETF' };
   }
 
   // 4. Crypto
@@ -317,7 +337,7 @@ export function resolveSecurityIdentity(
         amc = dynAmcMatch[1].trim();
       }
     }
-  } else if (assetType === 'stocks') {
+  } else if (assetType === 'stocks' || assetType === 'gold') {
     const candidateSymbol = extractCleanStockTicker(symbolValue || normName);
     if (candidateSymbol && /^[A-Z0-9.\-]{1,14}$/i.test(candidateSymbol)) {
       resolvedSymbol = candidateSymbol.toUpperCase();
@@ -349,7 +369,7 @@ export function resolveSecurityIdentity(
       confidence = 'EXACT';
       confidenceScore = 75;
     }
-  } else if (assetType === 'stocks') {
+  } else if (assetType === 'stocks' || assetType === 'gold') {
     confidence = 'EXACT';
     confidenceScore = 80;
   }
