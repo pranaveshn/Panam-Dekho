@@ -35,7 +35,7 @@ export interface PdfToken {
 const STOCK_HEADER_PATTERNS = {
   name: /^(symbol|tradingsymbol|trading\s*symbol|scrip|scrip\s*name|scrip\s*description|scrip\s*company|stock|stock\s*name|stock\s*symbol|stock\s*etf|etf|etf\s*name|company|company\s*name|company\s*scrip|security|security\s*name|security\s*description|description\s*of\s*securities|instrument|instrument\s*name|holding|holding\s*name|particulars?|description|item|equity|asset|name)$/i,
   isin: /^(isin|isin\s*code|isin\s*no|isin\s*number|scrip\s*isin)$/i,
-  qty: /^(qty|quantity|shares|volume|holding\s*qty|holding\s*quantity|available\s*qty|quantity\s*available|total\s*qty|total\s*quantity|net\s*qty|net\s*quantity|closing\s*qty|closing\s*quantity|settled\s*qty|demat\s*qty|pledged\s*qty|units|units?\s*held|balance\s*qty|free\s*qty|tradable\s*qty|current\s*balance|free\s*balance|allocated\s*quantity)$/i,
+  qty: /^(qty|quantity|shares|volume|balance|closing\s*bal\w*|free\s*bal\w*|holding\s*qty|holding\s*quantity|available\s*qty|quantity\s*available|total\s*qty|total\s*quantity|net\s*qty|net\s*quantity|closing\s*qty|closing\s*quantity|settled\s*qty|demat\s*qty|pledged\s*qty|units|units?\s*held|balance\s*qty|free\s*qty|tradable\s*qty|current\s*balance|free\s*balance|allocated\s*quantity)$/i,
   buyPrice: /^(buy\s*avg|buy\s*price|buy\s*cost|avg\s*cost|avg\s*price|average\s*price|avg\s*buy\s*price|avg\s*buy\s*rate|avg\s*buy|average\s*buy|cost\s*price|purchase\s*price|purchase\s*rate|avg\s*rate|buy\s*rate|cost|average\s*cost|purchase\s*cost\s*unit|cost\s*unit|wtd\s*avg\s*price|avg\s*purchase\s*price)(?:\s*(?:inr|rs))?$/i,
   curPrice: /^(ltp|cmp|current\s*price|market\s*price|market\s*rate|current\s*market\s*price|current\s*rate|closing\s*price|closing\s*rate|close\s*price|close|last\s*price|last\s*traded\s*price|prev\s*close|previous\s*close|previous\s*closing\s*price|mkt\s*price|mkt\s*rate|rate|nav\s*ltp)(?:\s*(?:inr|rs))?$/i,
   invested: /^(invested|invested\s*val\w*|invested\s*amount|total\s*cost|total\s*cost\s*basis|total\s*cost\s*value|cost\s*val\w*|total\s*invested|total\s*investment|investment\s*value|purchase\s*val\w*|purchase\s*cost|purchase\s*amt|buy\s*val\w*|total\s*buy\s*val\w*|net\s*invested|inv\s*amt|inv\s*val\w*|total\s*inv|amount\s*invested|book\s*value|cost\s*of\s*investment|cost)(?:\s*(?:inr|rs))?$/i,
@@ -173,20 +173,20 @@ export function extractStocksFromGrid(
         if (isNonHoldingNoise(rawName)) continue;
         if (!isValidHoldingName(rawName)) continue;
 
-        // Skip mutual funds explicitly: they belong to Flow 2
-        if (/\b(direct\s*growth|regular\s*growth|direct\s*plan|regular\s*plan|mutual\s*fund|amc|folio\s*no)\b/i.test(rawName)) {
+        const rawIsinCell = isinCol !== -1 ? String(dRow[isinCol] ?? '').trim().toUpperCase() : '';
+        const rowTextCombined = dRow.map((c) => String(c ?? '')).join(' ');
+        const extractedIsin = extractValidIsin(rawIsinCell) || extractValidIsin(rowTextCombined);
+
+        const { assetType, subType, isEtf } = classifyEquitySubType(rawName, rawSymbol);
+
+        // Skip mutual funds explicitly: they belong to Flow 2 (NEVER skip ETFs/SGBs even if name contains "Mutual Fund")
+        if (/\b(direct\s*growth|regular\s*growth|direct\s*plan|regular\s*plan|mutual\s*fund|amc|folio\s*no)\b/i.test(rawName) && !isEtf) {
           continue;
         }
         // Skip non-equity assets (FD/PPF/EPF/NPS/Crypto): they belong to Flow 3
         if (/\b(fixed\s*deposit|recurring\s*deposit|\bfd\b|\brd\b|ppf|epf|epfo|nps|vpf|ssy|btc|eth|usdt|usdc|solana|bitcoin|ethereum|crypto)\b/i.test(rawName)) {
           continue;
         }
-
-        const rawIsinCell = isinCol !== -1 ? String(dRow[isinCol] ?? '').trim().toUpperCase() : '';
-        const rowTextCombined = dRow.map((c) => String(c ?? '')).join(' ');
-        const extractedIsin = extractValidIsin(rawIsinCell) || extractValidIsin(rowTextCombined);
-
-        const { assetType, subType, isEtf } = classifyEquitySubType(rawName, rawSymbol);
 
         // In India, all ETFs (Gold ETF, Silver ETF, Nifty BeES) have INF... ISINs!
         // Only defer INF... rows to Flow 2 (Mutual Funds) when they are NOT ETFs/SGBs.
@@ -405,11 +405,11 @@ export function extractStocksFromPdfItems(
 
       const rawName = (cellsByType['name'] || []).join(' ').trim();
       if (!rawName || isNonHoldingNoise(rawName) || !isValidHoldingName(rawName)) continue;
-      if (/\b(direct\s*growth|regular\s*growth|direct\s*plan|mutual\s*fund)\b/i.test(rawName)) continue;
 
       const isinText = (cellsByType['isin'] || []).join('');
       const extractedIsin = extractValidIsin(isinText) || extractValidIsin(dataLineText);
       const { assetType, subType, isEtf } = classifyEquitySubType(rawName);
+      if (/\b(direct\s*growth|regular\s*growth|direct\s*plan|mutual\s*fund)\b/i.test(rawName) && !isEtf) continue;
       if (extractedIsin && extractedIsin.startsWith('INF') && !isEtf) continue; // Only skip non-ETF mutual funds
 
       const units = parseCleanNumber((cellsByType['qty'] || [])[0]);
