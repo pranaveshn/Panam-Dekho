@@ -33,44 +33,44 @@ export interface PdfToken {
 // ─────────────────────────────────────────────────────────
 
 const STOCK_HEADER_PATTERNS = {
-  name: /^(symbol|tradingsymbol|trading\s*symbol|scrip|scrip\s*name|scrip\s*description|stock|stock\s*name|stock\s*symbol|company|company\s*name|company\s*\/\s*scrip|security|security\s*name|security\s*description|description\s*of\s*securities|instrument|instrument\s*name|holding\s*name|particulars?|description|item|equity|asset|name)$/i,
+  name: /^(symbol|tradingsymbol|trading\s*symbol|scrip|scrip\s*name|scrip\s*description|scrip\s*company|stock|stock\s*name|stock\s*symbol|stock\s*etf|etf|etf\s*name|company|company\s*name|company\s*scrip|security|security\s*name|security\s*description|description\s*of\s*securities|instrument|instrument\s*name|holding|holding\s*name|particulars?|description|item|equity|asset|name)$/i,
   isin: /^(isin|isin\s*code|isin\s*no|isin\s*number|scrip\s*isin)$/i,
-  qty: /^(qty|quantity|shares|volume|holding\s*qty|holding\s*quantity|available\s*qty|quantity\s*available|total\s*qty|total\s*quantity|net\s*qty|units|units?\s*held|balance\s*qty|free\s*qty|tradable\s*qty|current\s*balance|free\s*balance|allocated\s*quantity)$/i,
-  buyPrice: /^(buy\s*avg|buy\s*price|buy\s*cost|avg\s*cost|avg\s*price|average\s*price|avg\s*buy\s*price|avg\s*buy|average\s*buy|cost\s*price|purchase\s*price|avg\s*rate|buy\s*rate|cost|average\s*cost|purchase\s*cost\s*\/\s*unit|cost\s*\/\s*unit|wtd\s*avg\s*price|avg\s*purchase\s*price)$/i,
-  curPrice: /^(ltp|cmp|current\s*price|market\s*price|market\s*rate|current\s*market\s*price|current\s*rate|closing\s*price|close\s*price|last\s*price|last\s*traded\s*price|prev\s*close|previous\s*close|previous\s*closing\s*price|mkt\s*price|mkt\s*rate|rate)$/i,
-  invested: /^(invested|invested\s*val\w*|invested\s*amount|total\s*cost|total\s*cost\s*basis|total\s*cost\s*value|cost\s*val\w*|total\s*invested|total\s*investment|investment\s*value|purchase\s*val\w*|purchase\s*cost|purchase\s*amt|buy\s*val\w*|inv\s*amt|inv\s*val\w*|total\s*inv|amount\s*invested|book\s*value|cost\s*of\s*investment|cost)$/i,
-  currentVal: /^(cur\s*val\w*|current\s*val\w*|market\s*val\w*|present\s*val\w*|latest\s*val\w*|valuation|current\s*amount|total\s*val\w*|total\s*current\s*value|total\s*valuation|present\s*valuation|mkt\s*val\w*|value|market\s*value|current\s*value|market\s*value\s*inr)$/i,
-  pnl: /^(p\s*l|pnl|profit|loss|gain|returns?|unrealized|unrealised|overall\s*gain|net\s*chg|net\s*change|total\s*p\s*l|total\s*gain|unrealized\s*p\s*l)$/i,
+  qty: /^(qty|quantity|shares|volume|holding\s*qty|holding\s*quantity|available\s*qty|quantity\s*available|total\s*qty|total\s*quantity|net\s*qty|net\s*quantity|closing\s*qty|closing\s*quantity|settled\s*qty|demat\s*qty|pledged\s*qty|units|units?\s*held|balance\s*qty|free\s*qty|tradable\s*qty|current\s*balance|free\s*balance|allocated\s*quantity)$/i,
+  buyPrice: /^(buy\s*avg|buy\s*price|buy\s*cost|avg\s*cost|avg\s*price|average\s*price|avg\s*buy\s*price|avg\s*buy\s*rate|avg\s*buy|average\s*buy|cost\s*price|purchase\s*price|purchase\s*rate|avg\s*rate|buy\s*rate|cost|average\s*cost|purchase\s*cost\s*unit|cost\s*unit|wtd\s*avg\s*price|avg\s*purchase\s*price)(?:\s*(?:inr|rs))?$/i,
+  curPrice: /^(ltp|cmp|current\s*price|market\s*price|market\s*rate|current\s*market\s*price|current\s*rate|closing\s*price|closing\s*rate|close\s*price|close|last\s*price|last\s*traded\s*price|prev\s*close|previous\s*close|previous\s*closing\s*price|mkt\s*price|mkt\s*rate|rate|nav\s*ltp)(?:\s*(?:inr|rs))?$/i,
+  invested: /^(invested|invested\s*val\w*|invested\s*amount|total\s*cost|total\s*cost\s*basis|total\s*cost\s*value|cost\s*val\w*|total\s*invested|total\s*investment|investment\s*value|purchase\s*val\w*|purchase\s*cost|purchase\s*amt|buy\s*val\w*|total\s*buy\s*val\w*|net\s*invested|inv\s*amt|inv\s*val\w*|total\s*inv|amount\s*invested|book\s*value|cost\s*of\s*investment|cost)(?:\s*(?:inr|rs))?$/i,
+  currentVal: /^(cur\s*val\w*|current\s*val\w*|market\s*val\w*|present\s*val\w*|latest\s*val\w*|valuation|current\s*amount|total\s*val\w*|total\s*current\s*value|total\s*valuation|present\s*valuation|mkt\s*val\w*|value|market\s*value|current\s*value)(?:\s*(?:inr|rs))?$/i,
+  pnl: /^(p\s*l|pnl|profit|loss|gain|returns?|unrealized|unrealised|overall\s*gain|net\s*chg|net\s*change|total\s*p\s*l|total\s*gain|unrealized\s*p\s*l)(?:\s*(?:inr|rs))?$/i,
   sector: /^(sector|industry|theme)$/i,
 };
 
-const ETF_KEYWORDS_REGEX = /\b(etf|bees|\w+bees|exchange\s*traded\s*fund|gold\s*etf|silver\s*etf|nifty\s*bees|junior\s*bees|liquid\s*bees|mon100|cpse\s*etf|bharat\s*22|navi\s*nifty|kotak\s*nv20|uti\s*nifty|hangseng\s*bees|it\s*bees|bank\s*bees|infra\s*bees|psubank\s*bees)\b/i;
+const ETF_KEYWORDS_REGEX = /\b(etf|bees|\w+bees|exchange\s*traded\s*fund|gold\s*etf|silver\s*etf|nifty\s*bees|junior\s*bees|liquid\s*bees|mon100|cpse\s*etf|bharat\s*22|navi\s*nifty|kotak\s*nv20|uti\s*nifty|hangseng\s*bees|it\s*bees|bank\s*bees|infra\s*bees|psubank\s*bees|gold1|silver1|goldcase|silvercase|goldshare|setfgold|hdfcgold|icicigold|sbigold|axisgold|nippon\s*gold|nippon\s*silver)\b/i;
 const SGB_REGEX = /\b(sovereign\s*gold\s*bond|sgb\s*\d|sgb)\b/i;
 const REIT_REGEX = /\b(reit|invit|embassy\s*office|mindspace|brookfield\s*india|powergrid\s*invit|nexus\s*select)\b/i;
 
 /**
- * Categorizes an equity holding into specific SubType (Stock, Gold ETF, Silver ETF, Index ETF, etc.)
+ * Categorizes an equity/ETF holding into specific AssetType & SubType (Stock, Gold ETF, Silver ETF, Index ETF, etc.)
  */
-export function classifyEquitySubType(name: string, symbol?: string): { subType: string; isEtf: boolean } {
+export function classifyEquitySubType(name: string, symbol?: string): { assetType: 'stocks' | 'gold' | 'real_estate'; subType: string; isEtf: boolean } {
   const combined = `${name} ${symbol || ''}`.toLowerCase();
 
   if (SGB_REGEX.test(combined)) {
-    return { subType: 'Sovereign Gold Bond (SGB)', isEtf: true };
+    return { assetType: 'gold', subType: 'Sovereign Gold Bond (SGB)', isEtf: true };
   }
   if (REIT_REGEX.test(combined)) {
-    return { subType: 'Real Estate & REITs', isEtf: false };
+    return { assetType: 'real_estate', subType: 'Real Estate & REITs', isEtf: false };
   }
-  if (/gold\s*etf|gold\s*bees|goldbees/i.test(combined)) {
-    return { subType: 'Gold ETF', isEtf: true };
+  if (/gold\s*etf|gold\s*bees|goldbees|gold1|goldcase|goldshare|setfgold|hdfcgold|icicigold|sbigold|axisgold|nippon.*gold/i.test(combined)) {
+    return { assetType: 'gold', subType: 'Gold ETF', isEtf: true };
   }
-  if (/silver\s*etf|silver\s*bees|silverbees/i.test(combined)) {
-    return { subType: 'Silver ETF', isEtf: true };
+  if (/silver\s*etf|silver\s*bees|silverbees|silver1|silvercase|hdfcsilver|icicisilver|sbisilver|axissilver|nippon.*silver/i.test(combined)) {
+    return { assetType: 'gold', subType: 'Silver ETF', isEtf: true };
   }
   if (ETF_KEYWORDS_REGEX.test(combined)) {
-    return { subType: 'Index ETF', isEtf: true };
+    return { assetType: 'stocks', subType: 'Index ETF', isEtf: true };
   }
 
-  return { subType: 'Stock / Equity', isEtf: false };
+  return { assetType: 'stocks', subType: 'Stock / Equity', isEtf: false };
 }
 
 /**
@@ -103,10 +103,8 @@ export function extractStocksFromGrid(
     const matrix = sheet.rows;
     if (!matrix || matrix.length < 2) continue;
 
-    // Scan for stock table header row across first 60 rows
-    const maxHeaderScan = Math.min(matrix.length, 60);
-
-    for (let r = 0; r < maxHeaderScan; r++) {
+    // Scan all rows in the sheet so multi-section sheets (e.g. Stocks + ETFs + Gold/Silver ETFs) are never cut off
+    for (let r = 0; r < matrix.length - 1; r++) {
       const row = matrix[r];
       if (!row || row.length < 2) continue;
 
@@ -156,11 +154,15 @@ export function extractStocksFromGrid(
         const dRow = matrix[dr];
         if (!dRow || dRow.length === 0) continue;
 
-        const rawName = String(dRow[nameCol] ?? '').trim();
+        const rawSymbol = symbolCol !== -1 ? String(dRow[symbolCol] ?? '').trim().toUpperCase() : undefined;
+        const rawName = String(dRow[nameCol] ?? '').trim() || rawSymbol || '';
         if (!rawName) continue;
 
         // Skip metadata / summary / footer rows
-        if (/^(total|sub\s*total|grand\s*total|summary|disclaimer|net\s*worth|portfolio\s*total|page\s+\d)/i.test(rawName)) break;
+        if (/^(total|sub\s*total|grand\s*total|summary|disclaimer|net\s*worth|portfolio\s*total|page\s+\d)/i.test(rawName)) {
+          lastDataRow = dr;
+          break;
+        }
         if (isPersonalInfo(rawName)) continue;
         if (isNonHoldingNoise(rawName)) continue;
         if (!isValidHoldingName(rawName)) continue;
@@ -174,10 +176,11 @@ export function extractStocksFromGrid(
         const rowTextCombined = dRow.map((c) => String(c ?? '')).join(' ');
         const extractedIsin = extractValidIsin(rawIsinCell) || extractValidIsin(rowTextCombined);
 
-        // If ISIN is present and starts with INF, this is a mutual fund, leave for Flow 2
-        if (extractedIsin && extractedIsin.startsWith('INF')) continue;
+        const { assetType, subType, isEtf } = classifyEquitySubType(rawName, rawSymbol);
 
-        const rawSymbol = symbolCol !== -1 ? String(dRow[symbolCol] ?? '').trim().toUpperCase() : undefined;
+        // In India, all ETFs (Gold ETF, Silver ETF, Nifty BeES) have INF... ISINs!
+        // Only defer INF... rows to Flow 2 (Mutual Funds) when they are NOT ETFs/SGBs.
+        if (extractedIsin && extractedIsin.startsWith('INF') && !isEtf) continue;
         const units = qtyCol !== -1 ? parseCleanNumber(dRow[qtyCol]) : undefined;
         let buyPrice = buyPriceCol !== -1 ? parseCleanNumber(dRow[buyPriceCol]) : undefined;
         let curPrice = curPriceCol !== -1 ? parseCleanNumber(dRow[curPriceCol]) : undefined;
@@ -210,16 +213,15 @@ export function extractStocksFromGrid(
         // Verify holding has valid value or positive quantity
         if (invested <= 0 && current <= 0 && (!units || units <= 0)) continue;
 
-        const { subType, isEtf } = classifyEquitySubType(rawName, rawSymbol);
         const resolvedTicker = formatStockTicker(rawSymbol || (extractCleanStockTicker(rawName).length <= 12 ? extractCleanStockTicker(rawName) : undefined));
         const detectedSector = rawSector || detectStockSector(rawName, resolvedTicker);
         const cleanName = rawName.replace(/\s+/g, ' ').trim();
 
-        // Deduplication key
+        // Deduplication key: never collapse distinct holdings on heuristic fallback tickers
         const dedupeKey = extractedIsin
           ? `isin_${extractedIsin}`
-          : resolvedTicker
-          ? `ticker_${resolvedTicker}`
+          : rawSymbol
+          ? `sym_${rawSymbol}`
           : `name_${cleanName.toLowerCase()}`;
 
         if (seenKeys.has(dedupeKey)) continue;
@@ -228,7 +230,7 @@ export function extractStocksFromGrid(
         const holdingObj: ParsedHolding = {
           id: `stock_${sheet.sheetName}_${dr}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
           name: cleanName,
-          assetType: 'stocks',
+          assetType,
           subType,
           sector: detectedSector || undefined,
           broker: options?.brokerHint || detectBrokerFromFile(rawGrid.fileName, rawGrid) || undefined,
@@ -311,23 +313,45 @@ export function extractStocksFromPdfItems(
 
     if (!isStockHeader) continue;
 
-    // Detect column intervals [xStart, xEnd] from header tokens
-    const colBounds: { name: string; xStart: number; xEnd: number; type: string }[] = [];
-    tokens.forEach((tok, idx) => {
-      const tLower = tok.text.toLowerCase();
-      let cType = 'unknown';
-      if (STOCK_HEADER_PATTERNS.name.test(tLower)) cType = 'name';
-      else if (STOCK_HEADER_PATTERNS.isin.test(tLower)) cType = 'isin';
-      else if (STOCK_HEADER_PATTERNS.qty.test(tLower)) cType = 'qty';
-      else if (STOCK_HEADER_PATTERNS.buyPrice.test(tLower)) cType = 'buyPrice';
-      else if (STOCK_HEADER_PATTERNS.curPrice.test(tLower)) cType = 'curPrice';
-      else if (STOCK_HEADER_PATTERNS.invested.test(tLower)) cType = 'invested';
-      else if (STOCK_HEADER_PATTERNS.currentVal.test(tLower)) cType = 'currentVal';
-      else if (STOCK_HEADER_PATTERNS.pnl.test(tLower)) cType = 'pnl';
+    // Merge horizontally adjacent header tokens into logical column headers
+    const mergedHeaders: { text: string; xStart: number; xEnd: number }[] = [];
+    for (const tok of tokens) {
+      const prev = mergedHeaders[mergedHeaders.length - 1];
+      const gap = prev ? tok.x - prev.xEnd : 999;
+      if (prev && gap < 14) {
+        prev.text = `${prev.text} ${tok.text}`;
+        prev.xEnd = tok.x + (tok.width || tok.text.length * 5);
+      } else {
+        mergedHeaders.push({
+          text: tok.text,
+          xStart: tok.x,
+          xEnd: tok.x + (tok.width || tok.text.length * 5),
+        });
+      }
+    }
 
-      const nextTok = tokens[idx + 1];
-      const xEnd = nextTok ? (tok.x + nextTok.x) / 2 : tok.x + 300;
-      colBounds.push({ name: tok.text, xStart: tok.x - 10, xEnd, type: cType });
+    // Detect column intervals [xStart, xEnd] from merged header labels
+    const colBounds: { name: string; xStart: number; xEnd: number; type: string }[] = [];
+    mergedHeaders.forEach((hdr, idx) => {
+      const tNorm = hdr.text
+        .toLowerCase()
+        .replace(/[._\-–—/\\()[\]₹$]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      let cType = 'unknown';
+      if (STOCK_HEADER_PATTERNS.name.test(tNorm)) cType = 'name';
+      else if (STOCK_HEADER_PATTERNS.isin.test(tNorm)) cType = 'isin';
+      else if (STOCK_HEADER_PATTERNS.qty.test(tNorm)) cType = 'qty';
+      else if (STOCK_HEADER_PATTERNS.buyPrice.test(tNorm)) cType = 'buyPrice';
+      else if (STOCK_HEADER_PATTERNS.curPrice.test(tNorm)) cType = 'curPrice';
+      else if (STOCK_HEADER_PATTERNS.invested.test(tNorm)) cType = 'invested';
+      else if (STOCK_HEADER_PATTERNS.currentVal.test(tNorm)) cType = 'currentVal';
+      else if (STOCK_HEADER_PATTERNS.pnl.test(tNorm)) cType = 'pnl';
+
+      const nextHdr = mergedHeaders[idx + 1];
+      const xEnd = nextHdr ? (hdr.xEnd + nextHdr.xStart) / 2 : hdr.xStart + 300;
+      const xStart = idx === 0 ? 0 : (mergedHeaders[idx - 1].xEnd + hdr.xStart) / 2;
+      colBounds.push({ name: hdr.text, xStart, xEnd, type: cType });
     });
 
     let lastDataIndex = li;
@@ -375,7 +399,8 @@ export function extractStocksFromPdfItems(
 
       const isinText = (cellsByType['isin'] || []).join('');
       const extractedIsin = extractValidIsin(isinText) || extractValidIsin(dataLineText);
-      if (extractedIsin && extractedIsin.startsWith('INF')) continue; // Skip mutual funds
+      const { assetType, subType, isEtf } = classifyEquitySubType(rawName);
+      if (extractedIsin && extractedIsin.startsWith('INF') && !isEtf) continue; // Only skip non-ETF mutual funds
 
       const units = parseCleanNumber((cellsByType['qty'] || [])[0]);
       let buyPrice = parseCleanNumber((cellsByType['buyPrice'] || [])[0]);
@@ -405,18 +430,17 @@ export function extractStocksFromPdfItems(
 
       if (invested <= 0 && current <= 0 && units <= 0) continue;
 
-      const { subType } = classifyEquitySubType(rawName);
       const cleanName = rawName.replace(/\s+/g, ' ').trim();
-      const resolvedTicker = formatStockTicker(extractCleanStockTicker(cleanName));
+      const resolvedTicker = formatStockTicker(extractCleanStockTicker(cleanName).length <= 12 ? extractCleanStockTicker(cleanName) : undefined);
 
-      const dedupeKey = extractedIsin ? `isin_${extractedIsin}` : resolvedTicker ? `ticker_${resolvedTicker}` : `name_${cleanName.toLowerCase()}`;
+      const dedupeKey = extractedIsin ? `isin_${extractedIsin}` : `name_${cleanName.toLowerCase()}`;
       if (seenKeys.has(dedupeKey)) continue;
       seenKeys.add(dedupeKey);
 
       const holdingObj: ParsedHolding = {
         id: `pdf_stock_${di}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
         name: cleanName,
-        assetType: 'stocks',
+        assetType,
         subType,
         sector: detectStockSector(cleanName, resolvedTicker) || undefined,
         broker: brokerHint || undefined,

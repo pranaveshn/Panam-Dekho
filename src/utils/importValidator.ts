@@ -178,7 +178,10 @@ export function validateHoldingRow(
   }
 
   // 5. Asset Type & Identifier Consistency (Self-healing)
-  if (holding.isin && holding.isin.startsWith('INF')) {
+  const isEtfOrSgb =
+    /\b(etf|bees|sgb|gold\s*etf|silver\s*etf|index\s*etf)\b/i.test(`${holding.name} ${holding.subType || ''}`);
+
+  if (holding.isin && holding.isin.startsWith('INF') && !isEtfOrSgb) {
     if (holding.assetType !== 'mutual_fund') {
       holding.assetType = 'mutual_fund';
       holding.subType = holding.subType || 'Mutual Fund';
