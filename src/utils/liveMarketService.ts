@@ -1117,6 +1117,10 @@ export async function fetchLiveStockPrice(
   // Universal Dynamic Yahoo search for any stock, ETF, or fund name
   const searchQueries: string[] = [];
   if (clean) searchQueries.push(clean);
+  const etfNormalized = clean.replace(/\bEXCHANGE\s+TRADED\s+FUND\b/gi, 'ETF').replace(/\s+/g, ' ').trim();
+  if (etfNormalized && etfNormalized !== clean) {
+    searchQueries.push(etfNormalized);
+  }
   if (strippedCorporate && strippedCorporate !== clean && strippedCorporate.length >= 3) {
     searchQueries.push(strippedCorporate);
   }
