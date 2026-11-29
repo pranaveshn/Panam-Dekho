@@ -415,8 +415,28 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
 
         console.log(`[Enrichment] Successfully synced ${count} of ${eligibleHoldings.length} holdings in batch.`);
         if (count > 0 && enrichmentRunId.current === runId) {
+          const enrichedById = new Map(updatedHoldings.map((h) => [h.id, h]));
           setEnrichedCount(count);
-          setParsedHoldings([...updatedHoldings]);
+          setParsedHoldings((prev) =>
+            prev.map((curr) => {
+              const enr = enrichedById.get(curr.id);
+              if (!enr || !enr.isLiveSynced) return curr;
+              const nextVal = curr.units && curr.units > 0 && enr.currentPrice ? cleanCurrency(curr.units * enr.currentPrice) : enr.currentValue;
+              return {
+                ...curr,
+                isin: curr.isin || enr.isin,
+                schemeCode: curr.schemeCode || enr.schemeCode,
+                ticker: curr.ticker || enr.ticker,
+                currentPrice: enr.currentPrice,
+                currentValue: nextVal,
+                returns: cleanCurrency(nextVal - curr.investedAmount),
+                isLiveSynced: true,
+                liveNavDate: enr.liveNavDate || curr.liveNavDate,
+                assetType: curr.assetType === 'other' ? enr.assetType : curr.assetType,
+                subType: curr.assetType === 'other' ? enr.subType : curr.subType,
+              };
+            })
+          );
         }
       }
     } catch (batchErr) {
@@ -687,8 +707,10 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
             updated.currentValue = cleanCurrency(updated.units * cleanPrice);
           } else if (updated.investedAmount > 0 && updated.buyPrice && updated.buyPrice > 0) {
             const derivedUnits = cleanUnits(updated.investedAmount / updated.buyPrice);
-            updated.units = derivedUnits;
-            updated.currentValue = cleanCurrency(derivedUnits * cleanPrice);
+            if (derivedUnits && derivedUnits > 0) {
+              updated.units = derivedUnits;
+              updated.currentValue = cleanCurrency(derivedUnits * cleanPrice);
+            }
           } else if (h.currentPrice && h.currentPrice > 0 && updated.currentValue > 0) {
             const ratio = cleanPrice / h.currentPrice;
             updated.currentValue = cleanCurrency(updated.currentValue * ratio);
@@ -698,7 +720,7 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
           }
           updated.isValid = Boolean(
             updated.name.trim() &&
-              (updated.currentValue > 0 || updated.investedAmount > 0 || updated.currentPrice > 0)
+              (updated.currentValue > 0 || updated.investedAmount > 0 || (updated.currentPrice && updated.currentPrice > 0))
           );
           return updated;
         })

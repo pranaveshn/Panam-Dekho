@@ -380,13 +380,13 @@ export function extractMutualFundsFromGrid(
         const xirr = xirrCol !== -1 ? cleanXirr(dRow[xirrCol]) : undefined;
 
         // Authentic statement derivations
-        if (nav === 0 && current > 0 && units && units > 0) {
+        if ((!nav || nav <= 0) && current > 0 && units && units > 0) {
           nav = cleanNavPrice(current / units, true);
         }
         if (current === 0 && units && units > 0 && nav && nav > 0) {
           current = cleanCurrency(units * nav);
         }
-        if (buyNav === 0 && invested > 0 && units && units > 0) {
+        if ((!buyNav || buyNav <= 0) && invested > 0 && units && units > 0) {
           buyNav = cleanNavPrice(invested / units, true);
         }
         if (invested === 0 && units && units > 0 && buyNav && buyNav > 0) {

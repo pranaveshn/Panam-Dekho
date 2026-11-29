@@ -525,7 +525,7 @@ export const add = mutation({
       .collect();
 
     const matched = userInvestments.find(
-      (inv) => areHoldingsEquivalent(inv, { name: args.name, notes: args.notes, isin: autoIsin, schemeCode: autoSchemeCode })
+      (inv) => areHoldingsEquivalent(inv, { name: args.name, notes: args.notes, isin: autoIsin, schemeCode: autoSchemeCode, assetType: args.assetType })
     );
 
     const safeCurrentValue = args.currentValue > 0 ? args.currentValue : (args.investedAmount > 0 ? args.investedAmount : 0);
@@ -627,6 +627,14 @@ export const batchAdd = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
+    if (args.items.length > 250) {
+      throw new Error("Batch import is limited to 250 items per batch.");
+    }
+    for (const it of args.items) {
+      if (!Number.isFinite(it.investedAmount) || !Number.isFinite(it.currentValue)) {
+        throw new Error(`Invalid numeric values for "${it.name}".`);
+      }
+    }
 
     const insertedIds = [];
     const now = Date.now();
@@ -737,10 +745,10 @@ export const batchAdd = mutation({
             sector: item.sector || existing.sector,
             broker: item.broker || args.broker || existing.broker,
             notes: item.notes || existing.notes,
-            manualPrice: !autoSchemeCode && !item.ticker && (!autoIsin || !autoIsin.startsWith("INF")),
+            manualPrice: !(autoSchemeCode ?? existing.schemeCode) && !(item.ticker ?? existing.ticker) && !((autoIsin ?? existing.isin)?.startsWith("INF")) && item.assetType !== "gold",
             manualPriceUpdatedAt: now,
             purchaseDate: item.purchaseDate !== undefined ? sanitizePurchaseDate(item.purchaseDate) : existing.purchaseDate,
-            importBatchId: batchId || existing.importBatchId,
+            // Preserve original importBatchId on updated holdings so undoImportBatch never deletes pre-existing holdings
             updatedAt: now,
           });
 
@@ -916,52 +924,6 @@ export const batchUpdateLivePrices = mutation({
           ticker: u.ticker ?? inv.ticker,
           updatedAt: now,
         });
-
-        // Sync to cache so cache DB has the newest verified quote
-        const price = u.currentPrice ?? inv.currentPrice;
-        if (price && price > 0) {
-          const isin = u.isin ?? inv.isin;
-          if (inv.assetType === "mutual_fund" || (inv.assetType === "gold" && /fund/i.test(inv.name))) {
-            const cleanKey = normalizeMfSearchKey(inv.name);
-            const schemeCode = u.schemeCode ?? inv.schemeCode ?? 0;
-            const existingCache = isin
-              ? await ctx.db.query("mfNavCache").withIndex("by_isin", (q) => q.eq("isin", isin)).first()
-              : schemeCode > 0
-                ? await ctx.db.query("mfNavCache").withIndex("by_scheme_code", (q) => q.eq("schemeCode", schemeCode)).first()
-                : await ctx.db.query("mfNavCache").withIndex("by_search_key", (q) => q.eq("searchKey", cleanKey)).first();
-            if (existingCache) {
-              await ctx.db.patch(existingCache._id, { nav: price, lastFetchedAt: now });
-            } else {
-              await ctx.db.insert("mfNavCache", {
-                schemeCode,
-                schemeName: inv.name,
-                nav: price,
-                navDate: getLatestExpectedMfNavDate(),
-                searchKey: cleanKey,
-                isin,
-                lastFetchedAt: now,
-              });
-            }
-          } else {
-            const searchKey = normalizeStockSearchKey(inv.name);
-            const symbol = u.ticker ?? inv.ticker ?? inv.name.trim().toUpperCase();
-            const existingCache = isin
-              ? await ctx.db.query("stockPriceCache").withIndex("by_isin", (q) => q.eq("isin", isin)).first()
-              : await ctx.db.query("stockPriceCache").withIndex("by_symbol", (q) => q.eq("symbol", symbol)).first();
-            if (existingCache) {
-              await ctx.db.patch(existingCache._id, { price, lastFetchedAt: now });
-            } else {
-              await ctx.db.insert("stockPriceCache", {
-                isin,
-                symbol,
-                name: inv.name,
-                price,
-                searchKey,
-                lastFetchedAt: now,
-              });
-            }
-          }
-        }
       }
     }
 

@@ -467,7 +467,8 @@ export function extractStocksFromPdfItems(
       if (invested <= 0 && current <= 0 && units <= 0) continue;
 
       const cleanName = rawName.replace(/\s+/g, ' ').trim();
-      const resolvedTicker = formatStockTicker(extractCleanStockTicker(cleanName).length <= 12 ? extractCleanStockTicker(cleanName) : undefined);
+      const amcStrippedPdfName = cleanName.replace(/^[A-Z0-9]+AMC\s*[-–—]\s*/i, '').trim();
+      const resolvedTicker = formatStockTicker(rawSymbol || (extractCleanStockTicker(amcStrippedPdfName).length <= 12 ? extractCleanStockTicker(amcStrippedPdfName) : undefined));
 
       const dedupeKey = extractedIsin ? `isin_${extractedIsin}` : `name_${cleanName.toLowerCase()}`;
       if (seenKeys.has(dedupeKey)) continue;
