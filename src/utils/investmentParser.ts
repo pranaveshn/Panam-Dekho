@@ -1500,16 +1500,39 @@ export function parsePastedText(text: string): ParsedHolding[] {
   const mfs = extractMutualFundsFromGrid(raw);
   const mfFromCas = parseMutualFundsFromCASLines(lines);
   const others = extractOtherAssetsFromGrid(raw);
-  const combined = [...stocks, ...mfs, ...mfFromCas, ...others];
 
   const seen = new Set<string>();
+  const claimedRows = new Set<string>();
   const deduped: ParsedHolding[] = [];
 
-  for (const h of combined) {
+  for (const h of [...stocks, ...mfs, ...mfFromCas]) {
     if (isNonHoldingNoise(h.name)) continue;
     if (h.investedAmount <= 0 && h.currentValue <= 0 && (!h.units || h.units <= 0)) continue;
+    if (h.sourceSheet !== undefined && h.sourceRowIndex !== undefined) {
+      claimedRows.add(`${h.sourceSheet}::${h.sourceRowIndex}`);
+    }
 
-    const key = h.isin ? `isin_${h.isin}` : h.ticker ? `ticker_${h.ticker}` : h.name.toLowerCase();
+    const key = h.isin
+      ? `isin_${h.isin}`
+      : h.schemeCode
+      ? `scheme_${h.schemeCode}`
+      : h.ticker
+      ? `${h.assetType}_ticker_${h.ticker}`
+      : `${h.assetType}_${h.name.toLowerCase()}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      deduped.push(h);
+    }
+  }
+
+  for (const h of others) {
+    if (isNonHoldingNoise(h.name)) continue;
+    if (h.investedAmount <= 0 && h.currentValue <= 0 && (!h.units || h.units <= 0)) continue;
+    if (h.sourceSheet !== undefined && h.sourceRowIndex !== undefined && claimedRows.has(`${h.sourceSheet}::${h.sourceRowIndex}`)) {
+      continue;
+    }
+
+    const key = `${h.assetType}_${h.name.toLowerCase()}`;
     if (!seen.has(key)) {
       seen.add(key);
       deduped.push(h);

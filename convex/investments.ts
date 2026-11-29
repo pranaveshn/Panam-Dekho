@@ -4533,30 +4533,19 @@ async function runSyncLiveMarketPrices(
                 livePrice = cry.price;
               }
             } else if (task.assetType === "gold") {
-              const isSgbOrDigital = /\b(sgb|sovereign|bond|digi|digital)\b/i.test(task.name);
-              if (!isSgbOrDigital) {
-                const stk = await getOrFetchStockPriceWithCache(ctx, task.name, {
-                  force: args.force,
-                  notes: task.notes,
-                  knownIsin: resolvedIsin,
-                  knownTicker: resolvedTicker,
-                });
-                if (stk && stk.price > 0) {
-                  livePrice = stk.price;
-                  if (stk.symbol) resolvedTicker = stk.symbol;
-                  if (stk.isin && !resolvedIsin) resolvedIsin = stk.isin;
-                } else {
-                  const mf = await getOrFetchMfNavWithCache(ctx, task.name, task.notes, {
-                    force: args.force,
-                    knownSchemeCode: resolvedSchemeCode,
-                    knownIsin: resolvedIsin,
-                  });
-                  if (mf && mf.nav > 0) {
-                    livePrice = mf.nav;
-                    if (mf.schemeCode && !resolvedSchemeCode) resolvedSchemeCode = mf.schemeCode;
-                    if (mf.isin && !resolvedIsin) resolvedIsin = mf.isin;
-                  }
-                }
+              const gRes = await resolveGoldAssetPrice(ctx, {
+                name: task.name,
+                notes: task.notes,
+                isin: resolvedIsin,
+                ticker: resolvedTicker,
+                schemeCode: resolvedSchemeCode,
+                force: args.force,
+              });
+              if (gRes && gRes.price > 0) {
+                livePrice = gRes.price;
+                if (gRes.symbol && !gRes.symbol.endsWith("_INR_G") && !gRes.schemeCode) resolvedTicker = gRes.symbol;
+                if (gRes.schemeCode && !resolvedSchemeCode) resolvedSchemeCode = gRes.schemeCode;
+                if (gRes.isin && !resolvedIsin) resolvedIsin = gRes.isin;
               }
             } else {
               const stk = await getOrFetchStockPriceWithCache(ctx, task.name, {
@@ -4784,6 +4773,116 @@ export const internalSyncLiveMarketPrices = internalAction({
   },
 });
 
+/**
+ * Fetches live 24K Gold or Silver spot price in INR per gram via Yahoo Finance (GC=F / SI=F + USDINR=X).
+ */
+async function fetchSpotPreciousMetalInrPerGram(name: string): Promise<{ price: number; symbol: string; date: string } | null> {
+  const isSilver = /\bsilver\b/i.test(name);
+  const futuresSym = isSilver ? "SI=F" : "GC=F";
+  const is22K = !isSilver && /\b22\s*k\b/i.test(name);
+
+  try {
+    const [metalRes, fxRes] = await Promise.all([
+      fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(futuresSym)}`, {
+        headers: { "User-Agent": DESKTOP_USER_AGENT, Accept: "application/json" },
+        signal: AbortSignal.timeout(4500),
+      }),
+      fetch(`https://query1.finance.yahoo.com/v8/finance/chart/USDINR%3DX`, {
+        headers: { "User-Agent": DESKTOP_USER_AGENT, Accept: "application/json" },
+        signal: AbortSignal.timeout(4500),
+      }),
+    ]);
+
+    if (!metalRes.ok || !fxRes.ok) return null;
+    const metalJson: any = await metalRes.json();
+    const fxJson: any = await fxRes.json();
+
+    const usdPerOz = metalJson?.chart?.result?.[0]?.meta?.regularMarketPrice;
+    const usdInr = fxJson?.chart?.result?.[0]?.meta?.regularMarketPrice;
+    if (!usdPerOz || usdPerOz <= 0 || !usdInr || usdInr <= 0) return null;
+
+    let inrPerGram = (usdPerOz * usdInr) / 31.1034768;
+    if (is22K) inrPerGram = inrPerGram * (22 / 24);
+
+    return {
+      price: Math.round(inrPerGram * 100) / 100,
+      symbol: isSilver ? "SILVER_SPOT_INR_G" : "GOLD_SPOT_INR_G",
+      date: new Date().toISOString().slice(0, 10),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Unified Gold & Silver resolver: handles Gold/Silver ETFs, SGBs, Gold/Silver Mutual Funds,
+ * and Digital/Physical Gold & Silver spot prices (INR/gram).
+ */
+async function resolveGoldAssetPrice(
+  ctx: any,
+  opts: {
+    name: string;
+    notes?: string;
+    isin?: string;
+    ticker?: string;
+    schemeCode?: number;
+    statementPrice?: number;
+    force?: boolean;
+  }
+): Promise<{ price: number; prevClose?: number; symbol?: string; isin?: string; schemeCode?: number; date?: string } | null> {
+  const { name, notes, isin, ticker, schemeCode, statementPrice, force } = opts;
+  const isDigitalOrPhysical = /\b(digi|digital|physical|24k|22k|coin|bar|bullion|mmtc|safegold|augmont)\b/i.test(name);
+  const isMf = Boolean(schemeCode) || (/\b(fund|fof|savings|direct|regular|growth|idcw)\b/i.test(name) && !/\b(etf|ietf|bees)\b/i.test(name));
+
+  // 1. Gold / Silver Mutual Funds -> AMFI NAV
+  if (isMf) {
+    const mf = await getOrFetchMfNavWithCache(ctx, name, notes, {
+      force,
+      knownSchemeCode: schemeCode,
+      knownIsin: isin,
+      knownTicker: ticker,
+      statementPrice,
+    });
+    if (mf && mf.nav > 0) {
+      return { price: mf.nav, symbol: mf.schemeName, date: mf.date, prevClose: mf.prevNav, schemeCode: mf.schemeCode, isin: mf.isin };
+    }
+  }
+
+  // 2. Gold / Silver ETFs & Listed SGBs -> NSE/BSE Stock Quote
+  if (!isDigitalOrPhysical) {
+    const stk = await getOrFetchStockPriceWithCache(ctx, name, {
+      force,
+      notes,
+      knownIsin: isin,
+      knownTicker: ticker,
+      statementPrice,
+    });
+    if (stk && stk.price > 0) return stk;
+
+    // Fallback to AMFI if not found on exchange
+    if (!isMf) {
+      const mf = await getOrFetchMfNavWithCache(ctx, name, notes, {
+        force,
+        knownSchemeCode: schemeCode,
+        knownIsin: isin,
+        knownTicker: ticker,
+        statementPrice,
+      });
+      if (mf && mf.nav > 0) {
+        return { price: mf.nav, symbol: mf.schemeName, date: mf.date, prevClose: mf.prevNav, schemeCode: mf.schemeCode, isin: mf.isin };
+      }
+    }
+  }
+
+  // 3. Digital Gold / Physical Gold / Unlisted SGB -> Live Spot INR/gram
+  const isSgbOrPhysical = isDigitalOrPhysical || /\b(sgb|sovereign\s*gold)\b/i.test(name);
+  if (isSgbOrPhysical) {
+    return await fetchSpotPreciousMetalInrPerGram(name);
+  }
+
+  return null;
+}
+
 export const syncLiveMarketPrices = action({
   args: {
     investmentIds: v.optional(v.array(v.id("investments"))),
@@ -4858,19 +4957,15 @@ export const fetchLivePrice = action({
     }
 
     if (assetType === "gold") {
-      const isSgbOrDigital = /\b(sgb|sovereign|bond|digi|digital)\b/i.test(name);
-      if (!isSgbOrDigital) {
-        // 1. Try stock cache first for ETFs (GOLDBEES, SILVERBEES, GOLDAXIS, SILVERIETF, etc.)
-        const stk = await getOrFetchStockPriceWithCache(ctx, name, { force, notes, knownIsin: isin, knownTicker: ticker, statementPrice });
-        if (stk && stk.price > 0) return stk;
-
-        // 2. Try AMFI Cache DB for Gold/Silver mutual funds
-        const mf = await getOrFetchMfNavWithCache(ctx, name, notes, { force, knownSchemeCode: schemeCode, knownIsin: isin, knownTicker: ticker, statementPrice });
-        if (mf && mf.nav > 0) {
-          return { price: mf.nav, symbol: mf.schemeName, date: mf.date, prevClose: mf.prevNav, schemeCode: mf.schemeCode, isin: mf.isin };
-        }
-      }
-      return null;
+      return await resolveGoldAssetPrice(ctx, {
+        name,
+        notes,
+        isin,
+        ticker,
+        schemeCode,
+        statementPrice,
+        force,
+      });
     }
 
     // If the name explicitly signals a mutual fund or has INF ISIN, prioritize AMFI even if categorized under stocks/other!
@@ -5014,29 +5109,15 @@ export const fetchBatchLivePrices = action({
             } else if (assetType === "crypto") {
               res = await fetchCryptoPrice(name);
             } else if (assetType === "gold") {
-              const isSgbOrDigital = /\b(sgb|sovereign|bond|digi|digital)\b/i.test(name);
-              if (!isSgbOrDigital) {
-                const stk = await getOrFetchStockPriceWithCache(ctx, name, {
-                  force: args.force,
-                  notes,
-                  knownIsin: isin,
-                  knownTicker: ticker,
-                  statementPrice,
-                });
-                if (stk && stk.price > 0) {
-                  res = stk;
-                } else {
-                  const mf = await getOrFetchMfNavWithCache(ctx, name, notes, {
-                    force: args.force,
-                    knownIsin: isin,
-                    knownTicker: ticker,
-                    statementPrice: statementPrice,
-                  });
-                  if (mf && mf.nav > 0) {
-                    res = { price: mf.nav, symbol: mf.schemeName, date: mf.date, prevClose: mf.prevNav, schemeCode: mf.schemeCode, isin: mf.isin };
-                  }
-                }
-              }
+              res = await resolveGoldAssetPrice(ctx, {
+                name,
+                notes,
+                isin,
+                ticker,
+                schemeCode,
+                statementPrice,
+                force: args.force,
+              });
             } else {
               // Stocks, ETFs, or other:
               const isExplicitMf = isin?.startsWith("INF") || /\b(fund|funds|scheme|direct\s*growth|direct\s*plan|regular\s*growth|regular\s*plan|flexi\s*cap|mid\s*cap|small\s*cap|large\s*cap|elss|arbitrage|liquid|index\s*fund)\b/i.test(name);

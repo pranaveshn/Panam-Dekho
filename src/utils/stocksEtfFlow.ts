@@ -177,6 +177,10 @@ export function extractStocksFromGrid(
         if (/\b(direct\s*growth|regular\s*growth|direct\s*plan|regular\s*plan|mutual\s*fund|amc|folio\s*no)\b/i.test(rawName)) {
           continue;
         }
+        // Skip non-equity assets (FD/PPF/EPF/NPS/Crypto): they belong to Flow 3
+        if (/\b(fixed\s*deposit|recurring\s*deposit|\bfd\b|\brd\b|ppf|epf|epfo|nps|vpf|ssy|btc|eth|usdt|usdc|solana|bitcoin|ethereum|crypto)\b/i.test(rawName)) {
+          continue;
+        }
 
         const rawIsinCell = isinCol !== -1 ? String(dRow[isinCol] ?? '').trim().toUpperCase() : '';
         const rowTextCombined = dRow.map((c) => String(c ?? '')).join(' ');
