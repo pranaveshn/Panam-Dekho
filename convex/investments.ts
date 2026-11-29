@@ -591,6 +591,7 @@ export const batchAdd = mutation({
   args: {
     fileName: v.optional(v.string()),
     broker: v.optional(v.string()),
+    importMode: v.optional(v.union(v.literal("append"), v.literal("update_by_name"))),
     items: v.array(
       v.object({
         name: v.string(),
@@ -668,10 +669,13 @@ export const batchAdd = mutation({
       const explicitSchemeMatch = withoutFolio.match(/\b(?:scheme\s*code|amfi\s*code|amfi)\s*[:#-]?\s*(\d{6})\b/i);
       const autoSchemeCode = item.schemeCode || (explicitSchemeMatch ? parseInt(explicitSchemeMatch[1], 10) : undefined);
 
-      // Find matching existing holding by ISIN, schemeCode, or name equivalence
-      const matchIndex = existingHoldings.findIndex((ex) =>
-        areHoldingsEquivalent(ex, { ...item, isin: autoIsin, schemeCode: autoSchemeCode })
-      );
+      // Find matching existing holding by ISIN, schemeCode, or name equivalence (skipped in 'append' mode)
+      const isAppendMode = args.importMode === "append";
+      const matchIndex = isAppendMode
+        ? -1
+        : existingHoldings.findIndex((ex) =>
+            areHoldingsEquivalent(ex, { ...item, isin: autoIsin, schemeCode: autoSchemeCode })
+          );
 
       const isMf = item.assetType === "mutual_fund";
       const derivedCurrentPrice =

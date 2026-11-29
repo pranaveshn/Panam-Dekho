@@ -565,13 +565,14 @@ export function AppContent() {
     items: {
       name: string; assetType: AssetType; subType?: string; sector?: string; broker?: string;
       investedAmount: number; currentValue: number;
-      units?: number; buyPrice?: number; currentPrice?: number; schemeCode?: number; isin?: string; ticker?: string; xirr?: string; notes?: string;
+      units?: number; buyPrice?: number; currentPrice?: number; schemeCode?: number; isin?: string; ticker?: string; xirr?: string; notes?: string; purchaseDate?: number;
     }[],
     fileName?: string,
-    broker?: string
+    broker?: string,
+    importMode?: 'append' | 'update_by_name'
   ) => {
     if (navigator.vibrate) navigator.vibrate(30);
-    const res = await batchAddInvestmentMutation({ items, fileName, broker });
+    const res = await batchAddInvestmentMutation({ items, fileName, broker, importMode });
     if (res) {
       const summaryParts: string[] = [];
       if (res.inserted > 0) summaryParts.push(`${res.inserted} new`);

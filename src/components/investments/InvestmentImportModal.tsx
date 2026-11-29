@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { NeoModal } from '../ui/NeoModal';
 import { NeoButton } from '../ui/NeoButton';
 import {
@@ -46,6 +46,8 @@ import {
   Building2,
   X,
   HelpCircle,
+  Search,
+  RefreshCw,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import confetti from 'canvas-confetti';
@@ -73,9 +75,11 @@ interface InvestmentImportModalProps {
       ticker?: string;
       xirr?: string;
       notes?: string;
+      purchaseDate?: number;
     }[],
     fileName?: string,
-    broker?: string
+    broker?: string,
+    importMode?: 'append' | 'update_by_name'
   ) => Promise<void>;
   currencySymbol?: string;
   initialFile?: File | null;
@@ -249,6 +253,17 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
   const undoBatchMutation = useMutation(api.investments.undoImportBatch);
   const fetchLivePriceAction = useAction(api.investments.fetchLivePrice);
   const fetchBatchLivePricesAction = useAction(api.investments.fetchBatchLivePrices);
+  const searchMarketAssetsAction = useAction(api.investments.searchMarketAssets);
+  const existingInvestments = useQuery(api.investments.list, isOpen ? {} : 'skip');
+
+  // FinBoom-style Import Mode, Statement Date, Filters & Inline Ticker Linker
+  const [importSyncMode, setImportSyncMode] = useState<'update_by_name' | 'append'>('update_by_name');
+  const [valuesAsOfDate, setValuesAsOfDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [tableFilter, setTableFilter] = useState<'all' | 'warnings' | 'no_ticker' | 'changes'>('all');
+  const [tickerSearchRowId, setTickerSearchRowId] = useState<string | null>(null);
+  const [tickerSearchQuery, setTickerSearchQuery] = useState('');
+  const [tickerSearchResults, setTickerSearchResults] = useState<{ mutualFunds: any[]; stocks: any[] }>({ mutualFunds: [], stocks: [] });
+  const [isSearchingTicker, setIsSearchingTicker] = useState(false);
 
   // Per-row live price fetching status & debounce timers
   const [rowFetchingPrice, setRowFetchingPrice] = useState<Record<string, boolean>>({});
@@ -295,6 +310,10 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
     setManualInvCol(-1);
     setManualCurCol(-1);
     setManualIsinCol(-1);
+    setTableFilter('all');
+    setTickerSearchRowId(null);
+    setTickerSearchQuery('');
+    setTickerSearchResults({ mutualFunds: [], stocks: [] });
   };
 
   /**
@@ -1106,6 +1125,144 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
     .filter((h) => h.selected && h.isValid)
     .reduce((sum, h) => sum + h.investedAmount, 0);
 
+  // FinBoom-style "Changes vs Portfolio" Diff Engine
+  const portfolioDiff = useMemo(() => {
+    const existing = existingInvestments || [];
+    const byId: Record<string, { status: 'new' | 'updated' | 'unchanged'; oldVal?: number; oldUnits?: number; linkKept?: boolean }> = {};
+    const matchedExistingIds = new Set<string>();
+    let newCount = 0;
+    let updatedCount = 0;
+    let unchangedCount = 0;
+
+    const normName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+    for (const h of parsedHoldings) {
+      if (importSyncMode === 'append') {
+        byId[h.id] = { status: 'new' };
+        newCount++;
+        continue;
+      }
+
+      const match = existing.find((ex: any) => {
+        if (ex.assetType !== h.assetType) return false;
+        if (h.isin && ex.isin && h.isin.toUpperCase() === ex.isin.toUpperCase()) return true;
+        if (h.schemeCode && ex.schemeCode && h.schemeCode === ex.schemeCode) return true;
+        if (h.ticker && ex.ticker && h.ticker.toUpperCase() === ex.ticker.toUpperCase()) return true;
+        return normName(ex.name) === normName(h.name);
+      });
+
+      if (!match) {
+        byId[h.id] = { status: 'new' };
+        newCount++;
+      } else {
+        matchedExistingIds.add(match._id);
+        const valDiff = Math.abs((match.currentValue || 0) - (h.currentValue || 0));
+        const unitsDiff = h.units !== undefined && match.units !== undefined ? Math.abs(match.units - h.units) : 0;
+        const linkKept = Boolean((match.ticker && !h.ticker) || (match.schemeCode && !h.schemeCode));
+        if (valDiff > 0.01 || unitsDiff > 0.0001) {
+          byId[h.id] = { status: 'updated', oldVal: match.currentValue, oldUnits: match.units, linkKept };
+          updatedCount++;
+        } else {
+          byId[h.id] = { status: 'unchanged', oldVal: match.currentValue, oldUnits: match.units, linkKept };
+          unchangedCount++;
+        }
+      }
+    }
+
+    const brokerFilter = selectedBroker !== 'Auto-Detect Broker' && selectedBroker !== 'Other Broker / Statement' ? selectedBroker.toLowerCase() : null;
+    const notInFileCount = existing.filter((ex: any) => {
+      if (matchedExistingIds.has(ex._id)) return false;
+      if (brokerFilter) return (ex.broker || '').toLowerCase() === brokerFilter;
+      return true;
+    }).length;
+
+    return { byId, newCount, updatedCount, unchangedCount, notInFileCount };
+  }, [parsedHoldings, existingInvestments, importSyncMode, selectedBroker]);
+
+  const needsTicker = (h: ParsedHolding) =>
+    (h.assetType === 'stocks' || h.assetType === 'mutual_fund') && !h.ticker && !h.schemeCode && !h.isin;
+
+  const warningCount = parsedHoldings.filter((h) => h.requiresReview || !h.isValid).length;
+  const noTickerCount = parsedHoldings.filter(needsTicker).length;
+
+  const filteredHoldings = useMemo(() => {
+    if (tableFilter === 'warnings') return parsedHoldings.filter((h) => h.requiresReview || !h.isValid);
+    if (tableFilter === 'no_ticker') return parsedHoldings.filter(needsTicker);
+    if (tableFilter === 'changes') {
+      return parsedHoldings.filter((h) => {
+        const d = portfolioDiff.byId[h.id];
+        return d && (d.status === 'new' || d.status === 'updated');
+      });
+    }
+    return parsedHoldings;
+  }, [parsedHoldings, tableFilter, portfolioDiff]);
+
+  const handleBulkSetType = (label: string) => {
+    const found = GRANULAR_ASSET_TYPES.find((t) => t.label === label);
+    if (!found) return;
+    setParsedHoldings((prev) =>
+      prev.map((h) => (h.selected ? { ...h, assetType: found.assetType, subType: found.subType } : h))
+    );
+    toast.success(`Updated type to ${found.label} for selected rows`);
+  };
+
+  const handleOpenTickerSearch = async (h: ParsedHolding) => {
+    setTickerSearchRowId(h.id);
+    setTickerSearchQuery(h.name);
+    setIsSearchingTicker(true);
+    try {
+      const res = await searchMarketAssetsAction({
+        query: h.name.slice(0, 60),
+        assetType: h.assetType === 'mutual_fund' ? 'mutual_fund' : 'stocks',
+      });
+      setTickerSearchResults(res || { mutualFunds: [], stocks: [] });
+    } catch {
+      setTickerSearchResults({ mutualFunds: [], stocks: [] });
+    } finally {
+      setIsSearchingTicker(false);
+    }
+  };
+
+  const handleRunTickerSearch = async () => {
+    if (tickerSearchQuery.trim().length < 2) return;
+    const row = parsedHoldings.find((h) => h.id === tickerSearchRowId);
+    setIsSearchingTicker(true);
+    try {
+      const res = await searchMarketAssetsAction({
+        query: tickerSearchQuery.trim(),
+        assetType: row?.assetType === 'mutual_fund' ? 'mutual_fund' : 'stocks',
+      });
+      setTickerSearchResults(res || { mutualFunds: [], stocks: [] });
+    } catch {
+      setTickerSearchResults({ mutualFunds: [], stocks: [] });
+    } finally {
+      setIsSearchingTicker(false);
+    }
+  };
+
+  const handleBindTickerResult = (rowId: string, payload: { ticker?: string; schemeCode?: number; isin?: string; price?: number; name?: string }) => {
+    setParsedHoldings((prev) =>
+      prev.map((h) => {
+        if (h.id !== rowId) return h;
+        const nextPrice = payload.price && payload.price > 0 ? payload.price : h.currentPrice;
+        const nextVal = nextPrice && h.units && h.units > 0 ? cleanCurrency(h.units * nextPrice) : h.currentValue;
+        return {
+          ...h,
+          ticker: payload.ticker ?? h.ticker,
+          schemeCode: payload.schemeCode ?? h.schemeCode,
+          isin: payload.isin ?? h.isin,
+          currentPrice: nextPrice,
+          currentValue: nextVal,
+          returns: cleanCurrency(nextVal - h.investedAmount),
+          resolutionStatus: 'EXACT',
+          requiresReview: false,
+        };
+      })
+    );
+    setTickerSearchRowId(null);
+    toast.success('Ticker linked!');
+  };
+
   const handleImportCommit = async () => {
     const selected = parsedHoldings.filter((h) => h.selected && h.isValid && h.name.trim());
     if (selected.length === 0) {
@@ -1119,6 +1276,7 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
 
       const brokerTag = selectedBroker === 'Auto-Detect Broker' ? undefined : selectedBroker;
       const fileName = rawGrid?.fileName || (activeTab === 'paste' ? 'Pasted Table' : 'Statement Import');
+      const statementTs = valuesAsOfDate ? new Date(`${valuesAsOfDate}T00:00:00`).getTime() : undefined;
 
       await onBatchImport(
         selected.map((h) => ({
@@ -1144,6 +1302,7 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
           isin: h.isin && h.isin.trim() ? h.isin.trim() : undefined,
           ticker: h.ticker && h.ticker.trim() ? h.ticker.trim() : undefined,
           xirr: h.xirr,
+          purchaseDate: statementTs,
           notes: [
             h.notes || '',
             h.folioNo && !(h.notes || '').includes(h.folioNo) ? `Folio: ${h.folioNo}` : '',
@@ -1156,7 +1315,8 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
             .join(' | ') || 'Statement Import',
         })),
         fileName,
-        brokerTag
+        brokerTag,
+        importSyncMode
       );
 
       try {
@@ -1637,10 +1797,147 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
               </div>
             )}
 
+            {/* FinBoom-Style Sync Mode, Statement Date, Diff Summary & Filters */}
+            <div className="bg-[#FFFDF5] border-2 border-[#121212] p-2.5 flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {/* Mode Switch: Update by Name vs Append */}
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10px] font-black uppercase text-neutral-600">Mode:</span>
+                  <div className="inline-flex border border-[#121212] bg-white">
+                    <button
+                      type="button"
+                      onClick={() => setImportSyncMode('update_by_name')}
+                      className={`px-2 py-1 text-[10px] font-black uppercase cursor-pointer flex items-center gap-1 ${
+                        importSyncMode === 'update_by_name' ? 'bg-[#121212] text-white' : 'text-neutral-700 hover:bg-neutral-100'
+                      }`}
+                      title="Match existing holdings by ISIN, Scheme Code, Ticker or Name and update values"
+                    >
+                      <RefreshCw size={10} />
+                      Update by Name
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setImportSyncMode('append')}
+                      className={`px-2 py-1 text-[10px] font-black uppercase cursor-pointer ${
+                        importSyncMode === 'append' ? 'bg-[#121212] text-white' : 'text-neutral-700 hover:bg-neutral-100'
+                      }`}
+                      title="Add all rows as new holdings without updating existing ones"
+                    >
+                      Append
+                    </button>
+                  </div>
+                </div>
+
+                {/* Values as of Date */}
+                <div className="flex items-center gap-1.5">
+                  <label className="text-[10px] font-black uppercase text-neutral-600">Values as of:</label>
+                  <input
+                    type="date"
+                    value={valuesAsOfDate}
+                    onChange={(e) => setValuesAsOfDate(e.target.value)}
+                    className="px-1.5 py-0.5 border border-[#121212] bg-white text-[11px] font-bold text-[#121212]"
+                  />
+                </div>
+
+                {/* Bulk Set Type */}
+                {selectedCount > 0 && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] font-black uppercase text-neutral-600">Set Type ({selectedCount}):</span>
+                    <select
+                      defaultValue=""
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          handleBulkSetType(e.target.value);
+                          e.target.value = '';
+                        }
+                      }}
+                      className="px-2 py-1 border border-[#121212] bg-white text-[10px] font-black uppercase cursor-pointer"
+                    >
+                      <option value="">-- Bulk Set Type --</option>
+                      {GRANULAR_ASSET_TYPES.map((t) => (
+                        <option key={t.label} value={t.label}>{t.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {/* Changes vs Portfolio + Filter Pills */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-neutral-200">
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-black uppercase">
+                  <span className="text-neutral-500">Changes vs Portfolio:</span>
+                  <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 border border-emerald-300">
+                    +{portfolioDiff.newCount} New
+                  </span>
+                  {importSyncMode === 'update_by_name' && (
+                    <>
+                      <span className="px-1.5 py-0.5 bg-blue-100 text-blue-800 border border-blue-300">
+                        ↻ {portfolioDiff.updatedCount} Updated
+                      </span>
+                      <span className="px-1.5 py-0.5 bg-neutral-100 text-neutral-700 border border-neutral-300">
+                        ✓ {portfolioDiff.unchangedCount} Unchanged
+                      </span>
+                      {portfolioDiff.notInFileCount > 0 && (
+                        <span className="px-1.5 py-0.5 bg-amber-50 text-amber-800 border border-amber-200" title="Existing holdings not in this file will be left alone">
+                          ○ {portfolioDiff.notInFileCount} Not in file (kept)
+                        </span>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                {/* Filter Pills */}
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setTableFilter('all')}
+                    className={`px-2 py-0.5 text-[10px] font-black uppercase border cursor-pointer ${
+                      tableFilter === 'all' ? 'bg-[#121212] text-white border-[#121212]' : 'bg-white text-neutral-700 border-neutral-300 hover:border-[#121212]'
+                    }`}
+                  >
+                    All ({parsedHoldings.length})
+                  </button>
+                  {warningCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setTableFilter('warnings')}
+                      className={`px-2 py-0.5 text-[10px] font-black uppercase border cursor-pointer ${
+                        tableFilter === 'warnings' ? 'bg-amber-500 text-white border-amber-700' : 'bg-amber-50 text-amber-800 border-amber-300'
+                      }`}
+                    >
+                      Warnings ({warningCount})
+                    </button>
+                  )}
+                  {noTickerCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setTableFilter('no_ticker')}
+                      className={`px-2 py-0.5 text-[10px] font-black uppercase border cursor-pointer ${
+                        tableFilter === 'no_ticker' ? 'bg-red-600 text-white border-red-800' : 'bg-red-50 text-red-700 border-red-300'
+                      }`}
+                    >
+                      No Ticker ({noTickerCount})
+                    </button>
+                  )}
+                  {importSyncMode === 'update_by_name' && (portfolioDiff.newCount + portfolioDiff.updatedCount) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setTableFilter('changes')}
+                      className={`px-2 py-0.5 text-[10px] font-black uppercase border cursor-pointer ${
+                        tableFilter === 'changes' ? 'bg-blue-600 text-white border-blue-800' : 'bg-blue-50 text-blue-800 border-blue-300'
+                      }`}
+                    >
+                      Changes ({portfolioDiff.newCount + portfolioDiff.updatedCount})
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
             {/* Table Header & Rows */}
             <div className="md:hidden flex items-center justify-between text-[10px] font-mono font-bold text-neutral-500 px-1">
               <span>← Swipe table for Live Rates & P&L →</span>
-              <span>{parsedHoldings.length} holdings</span>
+              <span>{filteredHoldings.length} holdings</span>
             </div>
             <div className="border-2 border-[#121212] bg-white overflow-x-auto max-h-[380px] overflow-y-auto overscroll-x-contain touch-scroll">
               <table className="min-w-[700px] w-full text-left text-xs font-bold border-collapse">
@@ -1673,8 +1970,9 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-200">
-                  {parsedHoldings.map((h) => {
+                  {filteredHoldings.map((h) => {
                     const isExpanded = Boolean(expandedRows[h.id]);
+                    const diffInfo = portfolioDiff.byId[h.id];
                     return (
                       <React.Fragment key={h.id}>
                         <tr
@@ -1762,6 +2060,35 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
                               ) : (
                                 <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-50 text-amber-700 border border-amber-200">
                                   No ISIN
+                                </span>
+                              )}
+                              {needsTicker(h) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenTickerSearch(h)}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-black bg-red-50 hover:bg-red-100 text-red-700 border border-red-300 cursor-pointer"
+                                  title="Search & link ticker or mutual fund scheme for live prices"
+                                >
+                                  <Search size={9} />
+                                  No ticker · Link
+                                </button>
+                              )}
+                              {diffInfo?.status === 'new' && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
+                                  NEW
+                                </span>
+                              )}
+                              {diffInfo?.status === 'updated' && (
+                                <span
+                                  className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black bg-blue-100 text-blue-800 border border-blue-300"
+                                  title={`Previous value: ₹${(diffInfo.oldVal || 0).toLocaleString('en-IN')}`}
+                                >
+                                  ↻ ₹{(diffInfo.oldVal || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })} → ₹{h.currentValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                                </span>
+                              )}
+                              {diffInfo?.linkKept && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200">
+                                  Link kept
                                 </span>
                               )}
                               {h.resolutionStatus === 'REVIEW_REQUIRED' ? (
@@ -2100,6 +2427,100 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
                 </tbody>
               </table>
             </div>
+
+            {/* Inline Ticker / Scheme Linker Panel */}
+            {tickerSearchRowId && (
+              <div className="bg-[#FFFDF5] border-2 border-[#121212] p-3 shadow-neo-sm flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 text-xs font-black uppercase text-[#121212]">
+                    <Search size={14} />
+                    <span>Link Ticker / Mutual Fund Scheme</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTickerSearchRowId(null)}
+                    className="text-neutral-500 hover:text-black cursor-pointer text-xs font-bold"
+                  >
+                    ✕ Close
+                  </button>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={tickerSearchQuery}
+                    onChange={(e) => setTickerSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleRunTickerSearch();
+                      }
+                    }}
+                    placeholder="Search stock symbol (e.g. RELIANCE) or mutual fund name / ISIN..."
+                    className="flex-1 p-1.5 border-2 border-[#121212] bg-white text-xs font-bold text-[#121212]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleRunTickerSearch}
+                    disabled={isSearchingTicker}
+                    className="px-3 py-1.5 bg-[#121212] text-white text-xs font-black uppercase cursor-pointer disabled:opacity-50"
+                  >
+                    {isSearchingTicker ? 'Searching...' : 'Search'}
+                  </button>
+                </div>
+                <div className="max-h-40 overflow-y-auto divide-y divide-neutral-200 border border-neutral-300 bg-white">
+                  {tickerSearchResults.stocks.map((st: any) => (
+                    <button
+                      key={`st_${st.symbol}`}
+                      type="button"
+                      onClick={() =>
+                        handleBindTickerResult(tickerSearchRowId, {
+                          ticker: st.symbol,
+                          price: st.price,
+                        })
+                      }
+                      className="w-full text-left px-2.5 py-1.5 hover:bg-emerald-50 flex items-center justify-between text-xs cursor-pointer"
+                    >
+                      <div>
+                        <span className="font-black text-[#121212]">{st.symbol}</span>
+                        <span className="text-neutral-600 ml-2 font-semibold">{st.name}</span>
+                      </div>
+                      {st.price > 0 && (
+                        <span className="font-mono font-bold text-emerald-700">₹{st.price.toFixed(2)}</span>
+                      )}
+                    </button>
+                  ))}
+                  {tickerSearchResults.mutualFunds.map((mf: any) => (
+                    <button
+                      key={`mf_${mf.schemeCode}`}
+                      type="button"
+                      onClick={() =>
+                        handleBindTickerResult(tickerSearchRowId, {
+                          schemeCode: mf.schemeCode,
+                          isin: mf.isin,
+                          price: mf.nav,
+                        })
+                      }
+                      className="w-full text-left px-2.5 py-1.5 hover:bg-blue-50 flex items-center justify-between text-xs cursor-pointer"
+                    >
+                      <div className="truncate pr-2">
+                        <span className="font-black text-blue-700">AMFI:{mf.schemeCode}</span>
+                        <span className="text-[#121212] ml-2 font-bold">{mf.schemeName}</span>
+                      </div>
+                      {mf.nav > 0 && (
+                        <span className="font-mono font-bold text-blue-700 shrink-0">NAV ₹{mf.nav.toFixed(4)}</span>
+                      )}
+                    </button>
+                  ))}
+                  {!isSearchingTicker &&
+                    tickerSearchResults.stocks.length === 0 &&
+                    tickerSearchResults.mutualFunds.length === 0 && (
+                      <div className="p-2.5 text-center text-[11px] font-semibold text-neutral-500">
+                        No matches found. Try a shorter name, symbol, or ISIN.
+                      </div>
+                    )}
+                </div>
+              </div>
+            )}
 
             {/* Error Banner */}
             {error && (

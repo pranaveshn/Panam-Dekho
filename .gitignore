@@ -40,6 +40,10 @@ lerna-debug.log*
 # Antigravity IDE / Agent temp files
 .agents/
 .system_generated/
+.playwright-mcp/
+strix_runs/
+.archify/
+replica/
 scratch/
 
 # Test fixtures and scripts

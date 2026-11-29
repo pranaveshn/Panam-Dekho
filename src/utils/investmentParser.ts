@@ -10,6 +10,7 @@ import { validateHoldingRow } from './importValidator';
 import { detectBrokerFromFile } from './brokerDirectory';
 import { extractStocksFromGrid, extractStocksFromPdfItems, PdfToken } from './stocksEtfFlow';
 import { parseMutualFundsFromCASLines, extractMutualFundsFromGrid, extractMutualFundsFromPdfItems } from './mutualFundsFlow';
+import { extractOtherAssetsFromGrid, extractOtherAssetsFromLines } from './otherAssetsFlow';
 
 // PDF Worker Initialization
 function initPdfWorker() {
@@ -1313,19 +1314,39 @@ export async function parseInvestmentFile(
     const mfFromGrid = extractMutualFundsFromGrid(rawGrid, { brokerHint: autoBroker });
     const mfHoldings = [...mfFromCas, ...mfFromPdf, ...mfFromGrid];
 
-    // Deduplicate and combine holdings from both flows
+    // ── Flow 3: Crypto, Fixed Income (FD/Bond), Retirement (PPF/EPF/NPS), US/Global & Gold ──
+    const otherFromGrid = extractOtherAssetsFromGrid(rawGrid, { brokerHint: autoBroker });
+    const otherFromLines = extractOtherAssetsFromLines(sortedLines, autoBroker);
+    const otherHoldings = [...otherFromGrid, ...otherFromLines];
+
+    // Deduplicate and combine holdings from all three flows
     const allHoldings: ParsedHolding[] = [];
     const seen = new Set<string>();
+    const claimedRows = new Set<string>();
 
     for (const h of [...stockHoldings, ...mfHoldings]) {
+      if (h.sourceSheet !== undefined && h.sourceRowIndex !== undefined) {
+        claimedRows.add(`${h.sourceSheet}::${h.sourceRowIndex}`);
+      }
       const key = h.isin
         ? `isin_${h.isin}`
         : h.schemeCode
         ? `scheme_${h.schemeCode}`
         : h.ticker
-        ? `ticker_${h.ticker}`
-        : `${h.name.toLowerCase()}_${h.subType || ''}_${h.folioNo || ''}`.substring(0, 60);
+        ? `${h.assetType}_ticker_${h.ticker}`
+        : `${h.assetType}_${h.name.toLowerCase()}_${h.subType || ''}_${h.folioNo || ''}`.substring(0, 72);
 
+      if (!seen.has(key)) {
+        seen.add(key);
+        allHoldings.push(h);
+      }
+    }
+
+    for (const h of otherHoldings) {
+      if (h.sourceSheet !== undefined && h.sourceRowIndex !== undefined && claimedRows.has(`${h.sourceSheet}::${h.sourceRowIndex}`)) {
+        continue;
+      }
+      const key = `${h.assetType}_${h.name.toLowerCase()}_${h.subType || ''}`.substring(0, 72);
       if (!seen.has(key)) {
         seen.add(key);
         allHoldings.push(h);
@@ -1374,6 +1395,9 @@ export async function parseInvestmentFile(
   // Run Flow 2: Mutual Funds
   const mfHoldings = extractMutualFundsFromGrid(rawGrid, { brokerHint: autoBroker });
 
+  // Run Flow 3: Crypto, Fixed Income (FD/Bond), Retirement (PPF/EPF/NPS), US/Global & Gold
+  const otherHoldings = extractOtherAssetsFromGrid(rawGrid, { brokerHint: autoBroker });
+
   // Also compile all lines across sheets to catch CAS-formatted entity statements
   const allLines: string[] = [];
   for (const sheet of rawGrid.sheets) {
@@ -1387,22 +1411,41 @@ export async function parseInvestmentFile(
     }
   }
   const mfFromCas = parseMutualFundsFromCASLines(allLines, autoBroker);
+  const otherFromLines = extractOtherAssetsFromLines(allLines, autoBroker);
 
   const allHoldings: ParsedHolding[] = [];
   const seen = new Set<string>();
+  const claimedRows = new Set<string>();
 
   for (const h of [...stockHoldings, ...mfHoldings, ...mfFromCas]) {
     if (isNonHoldingNoise(h.name)) continue;
     if (h.investedAmount <= 0 && h.currentValue <= 0 && (!h.units || h.units <= 0)) continue;
+    if (h.sourceSheet !== undefined && h.sourceRowIndex !== undefined) {
+      claimedRows.add(`${h.sourceSheet}::${h.sourceRowIndex}`);
+    }
 
     const key = h.isin
       ? `isin_${h.isin}`
       : h.schemeCode
       ? `scheme_${h.schemeCode}`
       : h.ticker
-      ? `ticker_${h.ticker}`
-      : `${h.name.toLowerCase()}_${h.subType || ''}_${h.folioNo || ''}`.substring(0, 60);
+      ? `${h.assetType}_ticker_${h.ticker}`
+      : `${h.assetType}_${h.name.toLowerCase()}_${h.subType || ''}_${h.folioNo || ''}`.substring(0, 72);
 
+    if (!seen.has(key)) {
+      seen.add(key);
+      allHoldings.push(h);
+    }
+  }
+
+  for (const h of [...otherHoldings, ...otherFromLines]) {
+    if (isNonHoldingNoise(h.name)) continue;
+    if (h.investedAmount <= 0 && h.currentValue <= 0 && (!h.units || h.units <= 0)) continue;
+    if (h.sourceSheet !== undefined && h.sourceRowIndex !== undefined && claimedRows.has(`${h.sourceSheet}::${h.sourceRowIndex}`)) {
+      continue;
+    }
+
+    const key = `${h.assetType}_${h.name.toLowerCase()}_${h.subType || ''}`.substring(0, 72);
     if (!seen.has(key)) {
       seen.add(key);
       allHoldings.push(h);
@@ -1456,7 +1499,8 @@ export function parsePastedText(text: string): ParsedHolding[] {
   const stocks = extractStocksFromGrid(raw);
   const mfs = extractMutualFundsFromGrid(raw);
   const mfFromCas = parseMutualFundsFromCASLines(lines);
-  const combined = [...stocks, ...mfs, ...mfFromCas];
+  const others = extractOtherAssetsFromGrid(raw);
+  const combined = [...stocks, ...mfs, ...mfFromCas, ...others];
 
   const seen = new Set<string>();
   const deduped: ParsedHolding[] = [];
