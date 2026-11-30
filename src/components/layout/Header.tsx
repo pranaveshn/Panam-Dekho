@@ -1,7 +1,8 @@
 import React from 'react';
-import { Plus, LogOut, User, Eye, EyeOff, RefreshCw, Bell } from 'lucide-react';
+import { Plus, LogOut, Eye, EyeOff, RefreshCw, Bell } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { NeoButton } from '../ui/NeoButton';
+import { UserAvatar } from '../ui/UserAvatar';
 import { useAuthActions } from '@convex-dev/auth/react';
 import { usePrivacy } from '../../context/PrivacyContext';
 import { UserProfile } from '../../types';
@@ -86,13 +87,11 @@ export const Header: React.FC<HeaderProps> = ({
           </NeoButton>
 
           <div className="flex items-center gap-1 sm:gap-1.5 pl-1 sm:pl-1.5 border-l-2 border-neutral-300 shrink-0">
-            {user?.image ? (
-              <img src={user.image} alt={user.name || 'User'} className="w-7 h-7 min-[400px]:w-8 min-[400px]:h-8 sm:w-9 sm:h-9 rounded-none border-2 border-[#121212] shadow-neo-sm object-cover" />
-            ) : (
-              <div className="w-7 h-7 min-[400px]:w-8 min-[400px]:h-8 sm:w-9 sm:h-9 bg-[#00F0FF] border-2 border-[#121212] shadow-neo-sm flex items-center justify-center font-black text-xs">
-                {user?.name ? user.name.slice(0, 2).toUpperCase() : <User size={13} />}
-              </div>
-            )}
+            <UserAvatar
+              src={user?.image}
+              name={user?.name}
+              className="w-7 h-7 min-[400px]:w-8 min-[400px]:h-8 sm:w-9 sm:h-9 rounded-none border-2 border-[#121212] shadow-neo-sm object-cover"
+            />
             <button
               onClick={() => {
                 void signOut();

@@ -7,19 +7,77 @@ import { ArrowDownLeft, ArrowUpRight, ArrowLeftRight, Calendar, Tag, FileText, W
 import { CategoryFormModal } from '../categories/CategoryFormModal';
 import { formatCurrency } from '../../context/PrivacyContext';
 
-function evaluateMath(expr: string): number | null {
-  try {
-    if (!/^[0-9+\-*/().\s]+$/.test(expr)) return null;
-    const sanitized = expr.replace(/\s+/g, '');
-    // eslint-disable-next-line no-new-func
-    const result = Function(`'use strict'; return (${sanitized})`)();
-    if (typeof result === 'number' && !isNaN(result) && isFinite(result)) {
-      return Math.round(result * 100) / 100;
+/**
+ * CSP-safe recursive-descent arithmetic evaluator (avoids Function/eval blocked by script-src).
+ */
+export function evaluateMath(expr: string): number | null {
+  const s = expr.replace(/\s+/g, '');
+  if (!s || !/^[0-9+\-*/().]+$/.test(s)) return null;
+
+  let pos = 0;
+
+  const parseExpr = (): number | null => {
+    let left = parseTerm();
+    if (left === null) return null;
+    while (pos < s.length && (s[pos] === '+' || s[pos] === '-')) {
+      const op = s[pos++];
+      const right = parseTerm();
+      if (right === null) return null;
+      left = op === '+' ? left + right : left - right;
     }
-    return null;
-  } catch {
+    return left;
+  };
+
+  const parseTerm = (): number | null => {
+    let left = parseFactor();
+    if (left === null) return null;
+    while (pos < s.length && (s[pos] === '*' || s[pos] === '/')) {
+      const op = s[pos++];
+      const right = parseFactor();
+      if (right === null) return null;
+      left = op === '*' ? left * right : left / right;
+    }
+    return left;
+  };
+
+  const parseFactor = (): number | null => {
+    if (pos < s.length && (s[pos] === '+' || s[pos] === '-')) {
+      const sign = s[pos++] === '-' ? -1 : 1;
+      const val = parseFactor();
+      return val === null ? null : sign * val;
+    }
+    if (pos < s.length && s[pos] === '(') {
+      pos++;
+      const val = parseExpr();
+      if (val === null || s[pos] !== ')') return null;
+      pos++;
+      return val;
+    }
+    const start = pos;
+    let hasDot = false;
+    let hasDigit = false;
+    while (pos < s.length) {
+      const ch = s[pos];
+      if (ch >= '0' && ch <= '9') {
+        hasDigit = true;
+        pos++;
+      } else if (ch === '.' && !hasDot) {
+        hasDot = true;
+        pos++;
+      } else {
+        break;
+      }
+    }
+    if (!hasDigit) return null;
+    const num = Number(s.slice(start, pos));
+    return Number.isFinite(num) ? num : null;
+  };
+
+  const result = parseExpr();
+  if (result === null || pos !== s.length || !Number.isFinite(result)) {
     return null;
   }
+  return Math.round(result * 100) / 100;
 }
 
 interface TransactionFormModalProps {

@@ -39,7 +39,7 @@ export const currentUser = query({
 
     let name = user.name || identity?.name || "";
     let email = user.email || identity?.email || "";
-    let image = user.image || identity?.pictureUrl || "";
+    let image = identity?.pictureUrl || user.image || "";
 
     // If still missing, check authAccounts
     if (!email) {
@@ -125,7 +125,7 @@ export const initializeUserData = mutation({
       const updates: any = {};
       if (identity.name && !user.name) updates.name = identity.name;
       if (identity.email && !user.email) updates.email = identity.email;
-      if (identity.pictureUrl && !user.image) updates.image = identity.pictureUrl;
+      if (identity.pictureUrl && user.image !== identity.pictureUrl) updates.image = identity.pictureUrl;
       if (Object.keys(updates).length > 0) {
         await ctx.db.patch(userId, updates);
       }

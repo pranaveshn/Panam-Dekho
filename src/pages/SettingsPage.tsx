@@ -3,6 +3,7 @@ import { UserProfile } from '../types';
 import { NeoButton } from '../components/ui/NeoButton';
 import { NeoInput } from '../components/ui/NeoInput';
 import { NeoModal } from '../components/ui/NeoModal';
+import { UserAvatar } from '../components/ui/UserAvatar';
 import { usePinLock } from '../context/PinLockContext';
 import { useAuthActions } from '@convex-dev/auth/react';
 import { useMutation } from 'convex/react';
@@ -276,17 +277,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-3 bg-neutral-50 border-2 border-[#121212]">
           <div className="flex items-center gap-3">
-            {user?.image ? (
-              <img
-                src={user.image}
-                alt={displayName}
-                className="w-10 h-10 border-2 border-[#121212] shadow-neo-sm object-cover"
-              />
-            ) : (
-              <div className="w-10 h-10 bg-[#FFE600] border-2 border-[#121212] flex items-center justify-center font-black text-sm">
-                {displayName.slice(0, 2).toUpperCase()}
-              </div>
-            )}
+            <UserAvatar
+              src={user?.image}
+              name={displayName}
+              className="w-10 h-10 border-2 border-[#121212] shadow-neo-sm object-cover"
+              fallbackClassName="bg-[#FFE600] border-2 border-[#121212] flex items-center justify-center font-black text-sm"
+            />
             <div>
               <span className="font-black text-sm text-[#121212] block">
                 {displayName}

@@ -1,5 +1,5 @@
 // PanamDekho - Service Worker for 100% Offline Expense Tracking
-const CACHE_NAME = 'paanam-pwa-v1';
+const CACHE_NAME = 'paanam-pwa-v2';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
@@ -36,13 +36,15 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+
   const url = new URL(event.request.url);
 
-  // 1. Bypass WebSocket and Convex Cloud API calls
+  // 1. Bypass cross-origin requests (profile avatars, external badges, APIs) and WebSockets
   if (
+    url.origin !== self.location.origin ||
     url.protocol === 'ws:' ||
     url.protocol === 'wss:' ||
-    url.hostname.includes('convex.cloud') ||
     url.pathname.startsWith('/api/')
   ) {
     return;
@@ -115,6 +117,6 @@ self.addEventListener('fetch', (event) => {
         }
         return response;
       })
-      .catch(() => caches.match(event.request))
+      .catch(() => caches.match(event.request).then((res) => res || new Response('Offline', { status: 503 })))
   );
 });
