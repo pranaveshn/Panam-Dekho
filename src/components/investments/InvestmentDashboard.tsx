@@ -84,7 +84,7 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
   const [isAutoSyncEnabled, setIsAutoSyncEnabled] = useState(true);
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const [marketIndices, setMarketIndices] = useState<
-    { name: string; symbol: string; price: number; change: number; changePercent: number; isPositive: boolean }[]
+    { name: string; symbol: string; country?: string; price: number; change: number; changePercent: number; isPositive: boolean }[]
   >([]);
 
   const autoClassifyCommoditiesMutation = useMutation(api.investments.autoClassifyCommodities);
@@ -244,8 +244,9 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
     const timer = setInterval(() => {
       const mktOpen = isIndianMarketOpenNow();
 
-      // 1. Refresh live benchmark indices (NIFTY 50 & SENSEX) during market hours
-      if (mktOpen) {
+      // 1. Refresh live global benchmark indices on weekdays (global markets span all timezones)
+      const utcDay = new Date().getUTCDay();
+      if (utcDay !== 0 && utcDay !== 6) {
         getMarketIndicesAction({ force: false })
           .then((res) => {
             if (res && res.length > 0) setMarketIndices(res);
@@ -361,18 +362,25 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
 
       {/* Live Market Real-Time Movement Bar */}
       <div className="bg-[#121212] text-white p-3 border-[3px] border-[#121212] shadow-neo flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 flex-wrap w-full md:w-auto">
+        <div className="flex items-center gap-2.5 flex-1 min-w-0 w-full">
           <div className="flex items-center gap-1.5 px-2.5 py-1 bg-[#05DF72]/20 border border-[#05DF72] text-[#05DF72] text-[11px] font-mono font-black uppercase shrink-0">
             <span className="w-2 h-2 rounded-full bg-[#05DF72] animate-ping inline-block" />
             <span>LIVE MARKET</span>
           </div>
 
-          {/* Real-time indices: NIFTY 50 & SENSEX */}
-          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar touch-scroll overscroll-x-contain w-full sm:w-auto py-0.5">
+          {/* Real-time global & Indian benchmark indices */}
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar touch-scroll overscroll-x-contain flex-1 min-w-0 py-0.5">
             {marketIndices.map((idx) => (
               <div key={idx.symbol} className="flex items-center gap-1.5 bg-neutral-900 border border-neutral-700 px-2 sm:px-2.5 py-1 text-xs font-mono shrink-0">
+                {idx.country && (
+                  <span className="text-[10px] font-black px-1 py-0.2 bg-neutral-800 text-neutral-300 border border-neutral-700">
+                    {idx.country}
+                  </span>
+                )}
                 <span className="font-bold text-neutral-400">{idx.name}:</span>
-                <span className="font-black text-white">{idx.price.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                <span className="font-black text-white">
+                  {idx.price.toLocaleString(idx.country === 'IN' ? 'en-IN' : 'en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
                 <span className={`text-[10px] font-black flex items-center ${idx.isPositive ? 'text-[#05DF72]' : 'text-[#FF4343]'}`}>
                   {idx.change > 0 ? '+' : ''}{idx.change.toFixed(2)} ({idx.changePercent > 0 ? '+' : ''}{idx.changePercent.toFixed(2)}%)
                 </span>
@@ -381,13 +389,13 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
           </div>
 
           {marketIndices.length === 0 && (
-            <div className="text-neutral-400 text-xs font-mono">
+            <div className="text-neutral-400 text-xs font-mono shrink-0">
               Connecting to live market...
             </div>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 text-xs font-mono w-full md:w-auto">
+        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 text-xs font-mono w-full md:w-auto shrink-0">
           {lastSyncedAt && (
             <span className="text-[10px] text-neutral-400">
               Synced: {lastSyncedAt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}

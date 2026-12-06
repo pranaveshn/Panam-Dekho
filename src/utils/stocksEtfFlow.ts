@@ -103,6 +103,7 @@ export function formatStockTicker(
 
 function detectCurrencyFromRowText(text: string): string | undefined {
   if (!text) return undefined;
+  if (/[₹]|(\bINR\b)/i.test(text)) return 'INR';
   if (/[$]|(\bUSD\b)/i.test(text)) return 'USD';
   if (/[€]|(\bEUR\b)/i.test(text)) return 'EUR';
   if (/[£]|(\bGBP\b)/i.test(text)) return 'GBP';
@@ -111,6 +112,7 @@ function detectCurrencyFromRowText(text: string): string | undefined {
   if (/(\bAUD\b)/i.test(text)) return 'AUD';
   if (/(\bHKD\b)/i.test(text)) return 'HKD';
   if (/[¥]|(\bJPY\b)/i.test(text)) return 'JPY';
+  if (/(\bAED\b)/i.test(text)) return 'AED';
   return undefined;
 }
 

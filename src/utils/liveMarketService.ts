@@ -1781,6 +1781,7 @@ export async function fetchLiveCryptoPrice(
 export interface LiveMarketIndex {
   name: string;
   symbol: string;
+  country?: string;
   price: number;
   change: number;
   changePercent: number;
@@ -1788,83 +1789,100 @@ export interface LiveMarketIndex {
 }
 
 /**
- * Fetch real-time market indices (NIFTY 50 and SENSEX) directly via Yahoo Finance.
+ * Fetch real-time global market indices directly via Yahoo Finance (omits any unavailable index).
  */
 export async function fetchLiveMarketIndices(): Promise<LiveMarketIndex[]> {
   const indices = [
-    { key: 'nifty50', symbol: '^NSEI', name: 'NIFTY 50' },
-    { key: 'sensex', symbol: '^BSESN', name: 'SENSEX' },
+    { key: 'nifty50', country: 'IN', symbol: '^NSEI', name: 'NIFTY 50' },
+    { key: 'sensex', country: 'IN', symbol: '^BSESN', name: 'SENSEX' },
+    { key: 'sp500', country: 'US', symbol: '^GSPC', name: 'S&P 500' },
+    { key: 'nasdaq100', country: 'US', symbol: '^NDX', name: 'NASDAQ 100' },
+    { key: 'nikkei225', country: 'JP', symbol: '^N225', name: 'NIKKEI 225' },
+    { key: 'ftse100', country: 'UK', symbol: '^FTSE', name: 'FTSE 100' },
+    { key: 'dax', country: 'DE', symbol: '^GDAXI', name: 'DAX' },
+    { key: 'cac40', country: 'FR', symbol: '^FCHI', name: 'CAC 40' },
+    { key: 'sse', country: 'CN', symbol: '000001.SS', name: 'SSE COMPOSITE' },
+    { key: 'hangseng', country: 'HK', symbol: '^HSI', name: 'HANG SENG' },
+    { key: 'kospi', country: 'KR', symbol: '^KS11', name: 'KOSPI' },
+    { key: 'taiex', country: 'TW', symbol: '^TWII', name: 'TAIEX' },
+    { key: 'asx200', country: 'AU', symbol: '^AXJO', name: 'ASX 200' },
+    { key: 'tsx', country: 'CA', symbol: '^GSPTSE', name: 'TSX COMPOSITE' },
+    { key: 'ibovespa', country: 'BR', symbol: '^BVSP', name: 'IBOVESPA' },
+    { key: 'smi', country: 'CH', symbol: '^SSMI', name: 'SMI' },
+    { key: 'sti', country: 'SG', symbol: '^STI', name: 'STI' },
   ];
 
-  const results: LiveMarketIndex[] = [];
-  for (const idx of indices) {
-    try {
-      let livePrice: number | null = null;
-      let liveChange = 0;
-      let liveChangePct = 0;
+  const resolved = await Promise.all(
+    indices.map(async (idx): Promise<LiveMarketIndex | null> => {
+      try {
+        let livePrice: number | null = null;
+        let liveChange = 0;
+        let liveChangePct = 0;
 
-      // Primary: Yahoo Finance chart endpoint (supports both ^BSESN and ^NSEI with reliable CORS/proxies)
-      const data = await fetchYahooChart(idx.symbol);
-      const meta = data?.chart?.result?.[0]?.meta;
-      if (meta && typeof meta.regularMarketPrice === 'number' && meta.regularMarketPrice > 0) {
-        livePrice = meta.regularMarketPrice;
-        if (typeof meta.regularMarketChange === 'number' && !isNaN(meta.regularMarketChange)) {
-          liveChange = meta.regularMarketChange;
-        } else if (typeof meta.fulldayChange === 'number' && !isNaN(meta.fulldayChange)) {
-          liveChange = meta.fulldayChange;
-        } else {
-          const prev = meta.previousClose || meta.chartPreviousClose || livePrice;
-          liveChange = livePrice - prev;
+        const data = await fetchYahooChart(idx.symbol);
+        const meta = data?.chart?.result?.[0]?.meta;
+        if (meta && typeof meta.regularMarketPrice === 'number' && meta.regularMarketPrice > 0) {
+          livePrice = meta.regularMarketPrice;
+          if (typeof meta.regularMarketChange === 'number' && !isNaN(meta.regularMarketChange)) {
+            liveChange = meta.regularMarketChange;
+          } else if (typeof meta.fulldayChange === 'number' && !isNaN(meta.fulldayChange)) {
+            liveChange = meta.fulldayChange;
+          } else {
+            const prev = meta.previousClose || meta.chartPreviousClose || livePrice;
+            liveChange = livePrice - prev;
+          }
+          if (typeof meta.regularMarketChangePercent === 'number' && !isNaN(meta.regularMarketChangePercent)) {
+            liveChangePct = Number(meta.regularMarketChangePercent.toFixed(2));
+          } else if (typeof meta.fulldayChangePercent === 'number' && !isNaN(meta.fulldayChangePercent)) {
+            liveChangePct = Number(meta.fulldayChangePercent.toFixed(2));
+          } else {
+            const prev = livePrice - liveChange;
+            liveChangePct = prev > 0 ? Number(((liveChange / prev) * 100).toFixed(2)) : 0;
+          }
         }
-        if (typeof meta.regularMarketChangePercent === 'number' && !isNaN(meta.regularMarketChangePercent)) {
-          liveChangePct = Number(meta.regularMarketChangePercent.toFixed(2));
-        } else if (typeof meta.fulldayChangePercent === 'number' && !isNaN(meta.fulldayChangePercent)) {
-          liveChangePct = Number(meta.fulldayChangePercent.toFixed(2));
-        } else {
-          const prev = livePrice - liveChange;
-          liveChangePct = prev > 0 ? Number(((liveChange / prev) * 100).toFixed(2)) : 0;
-        }
-      }
 
-      // Secondary fallback for Sensex: BSE mobile portal
-      if (!livePrice && idx.key === 'sensex') {
-        try {
-          const bseRes = await fetch('https://m.bseindia.com/', {
-            headers: {
-              Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-            },
-            signal: AbortSignal.timeout(3500),
-          });
-          if (bseRes.ok) {
-            const html = await bseRes.text();
-            const ltpMatch = html.match(/id="UcHeaderMenu1_sensexLtp"[^>]*>([^<]+)</);
-            const chgMatch = html.match(/id="UcHeaderMenu1_sensexChange"[^>]*>([^<]+)</);
-            const pctMatch = html.match(/id="UcHeaderMenu1_sensexPerChange"[^>]*>([^<]+)</);
-            if (ltpMatch) {
-              const p = parseFloat(ltpMatch[1].replace(/,/g, '').trim());
-              if (!isNaN(p) && p > 0) {
-                livePrice = p;
-                liveChange = chgMatch ? parseFloat(chgMatch[1].replace(/[+,]/g, '').trim()) : 0;
-                liveChangePct = pctMatch ? parseFloat(pctMatch[1].replace(/[+%,]/g, '').trim()) : 0;
+        if (!livePrice && idx.key === 'sensex') {
+          try {
+            const bseRes = await fetch('https://m.bseindia.com/', {
+              headers: {
+                Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+              },
+              signal: AbortSignal.timeout(3500),
+            });
+            if (bseRes.ok) {
+              const html = await bseRes.text();
+              const ltpMatch = html.match(/id="UcHeaderMenu1_sensexLtp"[^>]*>([^<]+)</);
+              const chgMatch = html.match(/id="UcHeaderMenu1_sensexChange"[^>]*>([^<]+)</);
+              const pctMatch = html.match(/id="UcHeaderMenu1_sensexPerChange"[^>]*>([^<]+)</);
+              if (ltpMatch) {
+                const p = parseFloat(ltpMatch[1].replace(/,/g, '').trim());
+                if (!isNaN(p) && p > 0) {
+                  livePrice = p;
+                  liveChange = chgMatch ? parseFloat(chgMatch[1].replace(/[+,]/g, '').trim()) : 0;
+                  liveChangePct = pctMatch ? parseFloat(pctMatch[1].replace(/[+%,]/g, '').trim()) : 0;
+                }
               }
             }
-          }
-        } catch {}
-      }
+          } catch {}
+        }
 
-      if (livePrice && livePrice > 0) {
-        results.push({
-          name: idx.name,
-          symbol: idx.symbol,
-          price: Math.round(livePrice * 100) / 100,
-          change: Math.round(liveChange * 100) / 100,
-          changePercent: liveChangePct,
-          isPositive: liveChange >= 0,
-        });
-      }
-    } catch {}
-  }
-  return results;
+        if (livePrice && livePrice > 0) {
+          return {
+            name: idx.name,
+            symbol: idx.symbol,
+            country: idx.country,
+            price: Math.round(livePrice * 100) / 100,
+            change: Math.round(liveChange * 100) / 100,
+            changePercent: liveChangePct,
+            isPositive: liveChange >= 0,
+          };
+        }
+      } catch {}
+      return null;
+    })
+  );
+
+  return resolved.filter((item): item is LiveMarketIndex => Boolean(item));
 }
 
 /**

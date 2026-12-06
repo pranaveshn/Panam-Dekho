@@ -94,7 +94,11 @@ export interface YahooBatchQuote {
  * Batch Tickers: Calls multiple tickers all at once in comma-separated queries
  * inside a single connection instead of looping individual hits.
  */
-export async function fetchBatchYahooQuotes(symbols: string[]): Promise<Map<string, YahooBatchQuote>> {
+export async function fetchBatchYahooQuotes(
+  symbols: string[],
+  options?: { convertToInr?: boolean }
+): Promise<Map<string, YahooBatchQuote>> {
+  const convertToInr = options?.convertToInr !== false;
   const resultMap = new Map<string, YahooBatchQuote>();
   if (!symbols || symbols.length === 0) return resultMap;
 
@@ -189,20 +193,22 @@ export async function fetchBatchYahooQuotes(symbols: string[]): Promise<Map<stri
     }
   }
 
-  // Normalize any non-INR quote currency (USD, EUR, GBP, GBp, JPY, HKD, etc.) to live INR
-  for (const [sym, q] of resultMap.entries()) {
-    if (q.currency && q.currency !== "INR") {
-      const fx = await fetchLiveFxRateToInr(q.currency);
-      if (fx > 0) {
-        q.price = Math.round(q.price * fx * 100) / 100;
-        if (typeof q.prevClose === "number") {
-          q.prevClose = Math.round(q.prevClose * fx * 100) / 100;
+  // Normalize any non-INR quote currency (USD, EUR, GBP, GBp, JPY, HKD, etc.) to live INR when requested
+  if (convertToInr) {
+    for (const [sym, q] of resultMap.entries()) {
+      if (q.currency && q.currency !== "INR") {
+        const fx = await fetchLiveFxRateToInr(q.currency);
+        if (fx > 0) {
+          q.price = Math.round(q.price * fx * 100) / 100;
+          if (typeof q.prevClose === "number") {
+            q.prevClose = Math.round(q.prevClose * fx * 100) / 100;
+          }
+          if (typeof q.change === "number") {
+            q.change = Math.round(q.change * fx * 100) / 100;
+          }
+          q.currency = "INR";
+          resultMap.set(sym, q);
         }
-        if (typeof q.change === "number") {
-          q.change = Math.round(q.change * fx * 100) / 100;
-        }
-        q.currency = "INR";
-        resultMap.set(sym, q);
       }
     }
   }
@@ -5898,82 +5904,125 @@ export const getMarketIndices = action({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
-    const indices = [
-      { key: "nifty50", symbol: "^NSEI", name: "NIFTY 50", googleTicker: "NIFTY_50:INDEXNSE" },
-      { key: "sensex", symbol: "^BSESN", name: "SENSEX", googleTicker: "SENSEX:INDEXBOM" },
+
+    const indices: Array<{
+      key: string;
+      country: string;
+      symbol: string;
+      name: string;
+      googleTicker?: string;
+    }> = [
+      // India (existing)
+      { key: "nifty50", country: "IN", symbol: "^NSEI", name: "NIFTY 50", googleTicker: "NIFTY_50:INDEXNSE" },
+      { key: "sensex", country: "IN", symbol: "^BSESN", name: "SENSEX", googleTicker: "SENSEX:INDEXBOM" },
+      // United States (NASDAQ 100 & S&P 500)
+      { key: "sp500", country: "US", symbol: "^GSPC", name: "S&P 500", googleTicker: ".INX:INDEXSP" },
+      { key: "nasdaq100", country: "US", symbol: "^NDX", name: "NASDAQ 100", googleTicker: "NDX:INDEXNASDAQ" },
+      // Global Country Benchmarks (1 main index per country; omitted silently if unavailable)
+      { key: "nikkei225", country: "JP", symbol: "^N225", name: "NIKKEI 225", googleTicker: "NI225:INDEXNIKKEI" },
+      { key: "ftse100", country: "UK", symbol: "^FTSE", name: "FTSE 100", googleTicker: "UKX:INDEXFTSE" },
+      { key: "dax", country: "DE", symbol: "^GDAXI", name: "DAX", googleTicker: "DAX:INDEXDB" },
+      { key: "cac40", country: "FR", symbol: "^FCHI", name: "CAC 40", googleTicker: "PX1:INDEXEURO" },
+      { key: "sse", country: "CN", symbol: "000001.SS", name: "SSE COMPOSITE", googleTicker: "000001:SHA" },
+      { key: "hangseng", country: "HK", symbol: "^HSI", name: "HANG SENG", googleTicker: "HSI:INDEXHANGSENG" },
+      { key: "kospi", country: "KR", symbol: "^KS11", name: "KOSPI", googleTicker: "KOSPI:KRX" },
+      { key: "taiex", country: "TW", symbol: "^TWII", name: "TAIEX", googleTicker: "Y9999:TPE" },
+      { key: "asx200", country: "AU", symbol: "^AXJO", name: "ASX 200", googleTicker: "XJO:INDEXASX" },
+      { key: "tsx", country: "CA", symbol: "^GSPTSE", name: "TSX COMPOSITE", googleTicker: "OSPTX:INDEXTSI" },
+      { key: "ibovespa", country: "BR", symbol: "^BVSP", name: "IBOVESPA", googleTicker: "IBOV:INDEXBVMF" },
+      { key: "smi", country: "CH", symbol: "^SSMI", name: "SMI", googleTicker: "SMI:INDEXSWX" },
+      { key: "sti", country: "SG", symbol: "^STI", name: "STI", googleTicker: "STI:INDEXSI" },
+      { key: "aex", country: "NL", symbol: "^AEX", name: "AEX", googleTicker: "AEX:INDEXEURO" },
+      { key: "ibex35", country: "ES", symbol: "^IBEX", name: "IBEX 35", googleTicker: "IBEX:BME" },
+      { key: "ftsemib", country: "IT", symbol: "FTSEMIB.MI", name: "FTSE MIB", googleTicker: "FTSEMIB:INDEXBIT" },
+      { key: "ipc", country: "MX", symbol: "^MXX", name: "IPC MEXICO", googleTicker: "ME:BMV" },
+      { key: "idx", country: "ID", symbol: "^JKSE", name: "IDX COMPOSITE", googleTicker: "COMPOSITE:IDX" },
+      { key: "klci", country: "MY", symbol: "^KLSE", name: "KLCI", googleTicker: "FBMKLCI:INDEXBUM" },
+      { key: "set", country: "TH", symbol: "^SET.BK", name: "SET", googleTicker: "SET:INDEXBKK" },
+      { key: "jse40", country: "ZA", symbol: "^JN0U.JO", name: "JSE TOP 40", googleTicker: "TOP40:JSE" },
+      { key: "tasi", country: "SA", symbol: "^TASI.SR", name: "TASI", googleTicker: "TASI:TADAWUL" },
+      { key: "bist100", country: "TR", symbol: "XU100.IS", name: "BIST 100", googleTicker: "XU100:IST" },
+      { key: "omxs30", country: "SE", symbol: "^OMX", name: "OMXS30", googleTicker: "OMXS30:INDEXNASDAQ" },
+      { key: "obx", country: "NO", symbol: "OBX.OL", name: "OBX", googleTicker: "OBX:OSL" },
+      { key: "wig20", country: "PL", symbol: "WIG20.WA", name: "WIG20", googleTicker: "WIG20:WSE" },
+      { key: "ta35", country: "IL", symbol: "^TA35.TA", name: "TA-35", googleTicker: "TA35:TLV" },
+      { key: "nzx50", country: "NZ", symbol: "^NZ50", name: "NZX 50", googleTicker: "NZ50G:NZX" },
+      { key: "merval", country: "AR", symbol: "^MERV", name: "MERVAL", googleTicker: "IMV:BCBA" },
+      { key: "ipsa", country: "CL", symbol: "^IPSA", name: "IPSA", googleTicker: "IPSA:SGO" },
+      { key: "atx", country: "AT", symbol: "^ATX", name: "ATX", googleTicker: "ATX:VIE" },
+      { key: "bel20", country: "BE", symbol: "^BFX", name: "BEL 20", googleTicker: "BEL20:EBR" },
+      { key: "psi", country: "PT", symbol: "PSI20.LS", name: "PSI", googleTicker: "PSI20:ELI" },
+      { key: "psei", country: "PH", symbol: "PSEI.PS", name: "PSEi", googleTicker: "PSEI:PSE" },
+      { key: "egx30", country: "EG", symbol: "^CASE30", name: "EGX 30", googleTicker: "EGX30:EGX" },
+      { key: "adx", country: "AE", symbol: "^ADI", name: "ADX GENERAL", googleTicker: "ADI:ADX" },
+      { key: "vnindex", country: "VN", symbol: "^VNINDEX", name: "VN-INDEX", googleTicker: "VNINDEX:HOSE" },
     ];
-    const marketStatus = getIndianMarketStatus();
+
     const now = Date.now();
-    const INDEX_CACHE_TTL_MS = 45 * 1000; // 45 seconds during market hours
-    const latestCloseTime = getLatestMarketCloseTimeMs();
+    const utcDay = new Date(now).getUTCDay();
+    const isWeekday = utcDay !== 0 && utcDay !== 6;
+    const INDEX_CACHE_TTL_MS = isWeekday ? 60 * 1000 : 10 * 60 * 1000;
 
-    // 1. First, check if all indices can be served from persistent cache
+    // 1. Check persistent cache (in parallel for speed)
     const cachedMap = new Map<string, any>();
-    for (const idx of indices) {
-      try {
-        const cached: any = await ctx.runQuery(internal.investments.internalGetCachedStockPrice, {
-          symbol: idx.symbol,
-          searchKey: `__benchmark_index_${idx.key}__`,
-        });
-        if (cached && cached.price > 0) {
-          cachedMap.set(idx.key, cached);
-        }
-      } catch { }
-    }
-
-    // If market closed and cache exists from AFTER latest session close (15:30 IST),
-    // data will not change until the next trading day at 09:15 AM IST.
-    if (!args.force && !marketStatus.isOpen) {
-      const allClosedCached = indices.every((idx) => {
-        const c = cachedMap.get(idx.key);
-        return c && c.price > 0 && c.lastFetchedAt >= latestCloseTime;
-      });
-      if (allClosedCached) {
-        return indices.map((idx) => {
-          const c = cachedMap.get(idx.key)!;
-          return {
-            name: idx.name,
+    await Promise.all(
+      indices.map(async (idx) => {
+        try {
+          const cached: any = await ctx.runQuery(internal.investments.internalGetCachedStockPrice, {
             symbol: idx.symbol,
-            price: c.price,
-            change: c.change || 0,
-            changePercent: c.changePercent || 0,
-            isPositive: (c.change || 0) >= 0,
-          };
-        });
-      }
-    }
+            searchKey: `__benchmark_index_${idx.key}__`,
+          });
+          if (cached && cached.price > 0) {
+            cachedMap.set(idx.key, cached);
+          }
+        } catch { }
+      })
+    );
 
-    // If market open and cached < 45s, return cached index values
-    if (!args.force && marketStatus.isOpen) {
-      const allFresh = indices.every((idx) => {
-        const c = cachedMap.get(idx.key);
+    const coreKeys = ["nifty50", "sensex", "sp500", "nasdaq100", "nikkei225", "ftse100", "dax"];
+    if (!args.force) {
+      const coreFresh = coreKeys.every((k) => {
+        const c = cachedMap.get(k);
         return c && c.price > 0 && now - c.lastFetchedAt < INDEX_CACHE_TTL_MS;
       });
-      if (allFresh) {
-        return indices.map((idx) => {
-          const c = cachedMap.get(idx.key)!;
-          return {
-            name: idx.name,
-            symbol: idx.symbol,
-            price: c.price,
-            change: c.change || 0,
-            changePercent: c.changePercent || 0,
-            isPositive: (c.change || 0) >= 0,
-          };
-        });
+      if (coreFresh) {
+        return indices
+          .filter((idx) => {
+            const c = cachedMap.get(idx.key);
+            return c && c.price > 0;
+          })
+          .map((idx) => {
+            const c = cachedMap.get(idx.key)!;
+            return {
+              name: idx.name,
+              symbol: idx.symbol,
+              country: idx.country,
+              price: c.price,
+              change: c.change || 0,
+              changePercent: c.changePercent || 0,
+              isPositive: (c.change || 0) >= 0,
+            };
+          });
       }
     }
 
-    // 2. High-performance single connection batch fetch for all indices via browser session
-    const batchMap = await fetchBatchYahooQuotes(indices.map((i) => i.symbol));
-    const batchResolved: Array<{
-      name: string;
-      symbol: string;
-      price: number;
-      change: number;
-      changePercent: number;
-      isPositive: boolean;
-    }> = [];
+    // 2. High-performance batch fetch for all global indices via Yahoo Finance (native index points, no FX conversion)
+    const batchMap = await fetchBatchYahooQuotes(
+      indices.map((i) => i.symbol),
+      { convertToInr: false }
+    );
+    const resolvedByKey = new Map<
+      string,
+      {
+        name: string;
+        symbol: string;
+        country: string;
+        price: number;
+        change: number;
+        changePercent: number;
+        isPositive: boolean;
+      }
+    >();
 
     const unresolvedIndices: typeof indices = [];
 
@@ -5996,9 +6045,10 @@ export const getMarketIndices = action({
           searchKey,
         });
 
-        batchResolved.push({
+        resolvedByKey.set(idx.key, {
           name: idx.name,
           symbol: idx.symbol,
+          country: idx.country,
           price: roundedPrice,
           change: roundedChange,
           changePercent: roundedPct,
@@ -6009,11 +6059,7 @@ export const getMarketIndices = action({
       }
     }
 
-    if (unresolvedIndices.length === 0) {
-      return batchResolved;
-    }
-
-    // 3. Fallback resolver for any unresolved indices
+    // 3. Fallback resolver for any unresolved indices (never hardcodes; omits any not found)
     const fetchSingleIndex = async (idx: (typeof indices)[0]) => {
       try {
         const searchKey = `__benchmark_index_${idx.key}__`;
@@ -6023,7 +6069,7 @@ export const getMarketIndices = action({
         let liveChange = 0;
         let liveChangePct = 0;
 
-        // Tier 1: Real-time Google Finance official exchange feed (zero 15-minute delay)
+        // Tier 1: Real-time Google Finance official exchange feed
         if (idx.googleTicker) {
           try {
             const gRes = await fetch(
@@ -6053,33 +6099,24 @@ export const getMarketIndices = action({
                 }
               }
             }
-          } catch (gErr) {
-            console.warn(`[GoogleFinance] Failed to fetch index ${idx.name}:`, gErr);
-          }
+          } catch {}
         }
 
-        // Tier 2: Yahoo Finance chart API with desktop browser headers (query1 + query2 failover)
+        // Tier 2: Yahoo Finance chart API (query1 + query2 failover)
         if (!livePrice) {
           let res: Response | null = null;
           try {
             res = await fetch(
               `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(idx.symbol)}?interval=1d&range=1d`,
-              { headers: STANDARD_HEADERS, signal: AbortSignal.timeout(4000) }
+              { headers: STANDARD_HEADERS, signal: AbortSignal.timeout(3500) }
             );
           } catch {
             try {
               res = await fetch(
                 `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(idx.symbol)}?interval=1d&range=1d`,
-                { headers: STANDARD_HEADERS, signal: AbortSignal.timeout(4000) }
+                { headers: STANDARD_HEADERS, signal: AbortSignal.timeout(3500) }
               );
-            } catch {
-              try {
-                res = await fetch(
-                  `https://query3.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(idx.symbol)}?interval=1d&range=1d`,
-                  { headers: STANDARD_HEADERS, signal: AbortSignal.timeout(4000) }
-                );
-              } catch {}
-            }
+            } catch {}
           }
 
           if (res && res.ok) {
@@ -6123,34 +6160,40 @@ export const getMarketIndices = action({
             searchKey,
           });
 
-          return {
+          resolvedByKey.set(idx.key, {
             name: idx.name,
             symbol: idx.symbol,
+            country: idx.country,
             price: roundedPrice,
             change: roundedChange,
             changePercent: liveChangePct,
             isPositive: roundedChange >= 0,
-          };
+          });
+          return;
         }
 
         if (cached && cached.price > 0) {
-          return {
+          resolvedByKey.set(idx.key, {
             name: idx.name,
             symbol: idx.symbol,
+            country: idx.country,
             price: cached.price,
             change: cached.change || 0,
             changePercent: cached.changePercent || 0,
             isPositive: (cached.change || 0) >= 0,
-          };
+          });
         }
-      } catch (err) {
-        console.warn(`[GetMarketIndices] Error fetching ${idx.name}:`, err);
-      }
-      return null;
+      } catch {}
     };
 
-    const fallbackResults = await Promise.all(unresolvedIndices.map(fetchSingleIndex));
-    return [...batchResolved, ...fallbackResults.filter(Boolean)];
+    if (unresolvedIndices.length > 0) {
+      await Promise.all(unresolvedIndices.map(fetchSingleIndex));
+    }
+
+    // Return in canonical order, omitting any country index not found
+    return indices
+      .map((idx) => resolvedByKey.get(idx.key))
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
   },
 });
 

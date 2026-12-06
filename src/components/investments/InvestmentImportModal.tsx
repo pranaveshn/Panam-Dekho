@@ -746,12 +746,39 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
     }
   };
 
-  const applyStatementCurrency = async (holdingsList: ParsedHolding[], targetCurrency: string) => {
-    const rate = targetCurrency === 'INR' ? 1 : await fetchLiveFxRateToInr(targetCurrency);
-    setStatementCurrency(targetCurrency);
-    setStatementFxRate(rate);
-    if (rate === 1) return holdingsList;
-    return holdingsList.map((h) => {
+  const applyStatementCurrency = async (
+    holdingsList: ParsedHolding[],
+    targetCurrency: string,
+    overrideRowCurrency = false
+  ) => {
+    const rowCurrencies = holdingsList.map((h) => {
+      if (overrideRowCurrency && targetCurrency !== 'MIXED') return targetCurrency;
+      return h.currency || (targetCurrency === 'MIXED' ? 'INR' : targetCurrency);
+    });
+
+    const distinctNonInr = Array.from(new Set(rowCurrencies.filter((c) => c && c !== 'INR')));
+    const rateMap = new Map<string, number>([['INR', 1]]);
+    await Promise.all(
+      distinctNonInr.map(async (ccy) => {
+        const r = await fetchLiveFxRateToInr(ccy);
+        rateMap.set(ccy, r > 0 ? r : 1);
+      })
+    );
+
+    const uniqueAll = Array.from(new Set(rowCurrencies));
+    if (uniqueAll.length > 1) {
+      setStatementCurrency('MIXED');
+      setStatementFxRate(1);
+    } else {
+      const singleCcy = uniqueAll[0] || 'INR';
+      setStatementCurrency(singleCcy);
+      setStatementFxRate(rateMap.get(singleCcy) ?? 1);
+    }
+
+    return holdingsList.map((h, idx) => {
+      const ccy = rowCurrencies[idx] || 'INR';
+      const rate = rateMap.get(ccy) ?? 1;
+      if (rate === 1) return h;
       const investedAmount = cleanCurrency(h.investedAmount * rate);
       const currentValue = cleanCurrency(h.currentValue * rate);
       return {
@@ -769,7 +796,7 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
 
   const handleStatementCurrencyChange = async (newCurrency: string) => {
     const base = nativeHoldingsRef.current.length > 0 ? nativeHoldingsRef.current : parsedHoldings;
-    const converted = await applyStatementCurrency(base, newCurrency);
+    const converted = await applyStatementCurrency(base, newCurrency, newCurrency !== 'MIXED');
     setParsedHoldings(converted);
     enrichHoldingsWithLivePrices(converted, true);
   };
@@ -812,8 +839,7 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
           broker: h.broker || autoDetected || undefined,
         }));
         nativeHoldingsRef.current = taggedHoldings;
-        const autoCurrency = taggedHoldings.find((h) => h.currency && h.currency !== 'INR')?.currency || 'INR';
-        const finalHoldings = await applyStatementCurrency(taggedHoldings, autoCurrency);
+        const finalHoldings = await applyStatementCurrency(taggedHoldings, 'MIXED', false);
         setParsedHoldings(finalHoldings);
         setIsParsing(false);
         enrichHoldingsWithLivePrices(finalHoldings, true);
@@ -1005,8 +1031,7 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
       }));
 
       nativeHoldingsRef.current = taggedHoldings;
-      const autoCurrency = taggedHoldings.find((h) => h.currency && h.currency !== 'INR')?.currency || 'INR';
-      const finalHoldings = await applyStatementCurrency(taggedHoldings, autoCurrency);
+      const finalHoldings = await applyStatementCurrency(taggedHoldings, 'MIXED', false);
       setParsedHoldings(finalHoldings);
       setError('');
       enrichHoldingsWithLivePrices(finalHoldings);
@@ -1744,11 +1769,15 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
                     className="text-[10px] font-black uppercase bg-white border border-[#121212] px-1.5 py-0.5 cursor-pointer"
                     title="Statement currency (auto-converted to INR using live FX rates)"
                   >
-                    {['INR', 'USD', 'EUR', 'GBP', 'SGD', 'CAD', 'AUD', 'HKD', 'JPY', 'AED'].map((ccy) => (
-                      <option key={ccy} value={ccy}>{ccy}</option>
+                    {['MIXED', 'INR', 'USD', 'EUR', 'GBP', 'SGD', 'CAD', 'AUD', 'HKD', 'JPY', 'AED'].map((ccy) => (
+                      <option key={ccy} value={ccy}>{ccy === 'MIXED' ? 'AUTO / MIXED' : ccy}</option>
                     ))}
                   </select>
-                  {statementCurrency !== 'INR' && (
+                  {statementCurrency === 'MIXED' ? (
+                    <span className="text-[10px] font-mono font-bold text-[#0B6B38]">
+                      (Per-row FX → INR)
+                    </span>
+                  ) : statementCurrency !== 'INR' && (
                     <span className="text-[10px] font-mono font-bold text-[#0B6B38]">
                       (1 {statementCurrency} = ₹{statementFxRate.toFixed(2)})
                     </span>
