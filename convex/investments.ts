@@ -189,6 +189,24 @@ export async function fetchBatchYahooQuotes(symbols: string[]): Promise<Map<stri
     }
   }
 
+  // Normalize any non-INR quote currency (USD, EUR, GBP, GBp, JPY, HKD, etc.) to live INR
+  for (const [sym, q] of resultMap.entries()) {
+    if (q.currency && q.currency !== "INR") {
+      const fx = await fetchLiveFxRateToInr(q.currency);
+      if (fx > 0) {
+        q.price = Math.round(q.price * fx * 100) / 100;
+        if (typeof q.prevClose === "number") {
+          q.prevClose = Math.round(q.prevClose * fx * 100) / 100;
+        }
+        if (typeof q.change === "number") {
+          q.change = Math.round(q.change * fx * 100) / 100;
+        }
+        q.currency = "INR";
+        resultMap.set(sym, q);
+      }
+    }
+  }
+
   return resultMap;
 }
 
@@ -1308,12 +1326,21 @@ async function fetchStockQuote(
     } else if (kt.endsWith(".NS")) {
       addCandidate(kt, true);
       addCandidate(kt.replace(/\.NS$/, ".BO"), true);
+    } else if (kt.includes(".")) {
+      // Explicit international exchange suffix (e.g. SAP.DE, SHEL.L, 7203.T, 0700.HK)
+      addCandidate(kt, true);
     } else if (/^\d{5,6}$/.test(kt)) {
       // BSE 5/6-digit Scrip Code (e.g. 500325 for Reliance) -> .BO on Yahoo Finance
       addCandidate(`${kt}.BO`, true);
     } else {
-      addCandidate(`${kt}.NS`, true);
-      addCandidate(`${kt}.BO`, true);
+      const isNonIndianIsin = Boolean(isin && !isin.toUpperCase().startsWith("IN"));
+      if (isNonIndianIsin) {
+        addCandidate(kt, true);
+      } else {
+        addCandidate(`${kt}.NS`, true);
+        addCandidate(`${kt}.BO`, true);
+        addCandidate(kt, true);
+      }
     }
   }
 
@@ -1343,7 +1370,7 @@ async function fetchStockQuote(
     .trim();
 
   // If clean is already an explicit ticker with exchange suffix
-  if (clean.endsWith(".NS") || clean.endsWith(".BO") || clean.endsWith("-INR") || clean.endsWith("-USD")) {
+  if (/\.(NS|BO|L|DE|PA|AS|BR|MC|MI|SW|TO|V|HK|T|AX|SI|KS|KQ|TW|SA|MX)$/i.test(clean) || clean.endsWith("-INR") || clean.endsWith("-USD")) {
     addCandidate(clean, true);
   }
 
@@ -1418,9 +1445,13 @@ async function fetchStockQuote(
 
   // 4. Direct bare ticker match if single word / short identifier
   if (/^[A-Z0-9.\-]{1,14}$/.test(clean)) {
-    addCandidate(`${clean}.NS`, true);
-    addCandidate(`${clean}.BO`, true);
-    addCandidate(clean);
+    if (clean.includes(".")) {
+      addCandidate(clean, true);
+    } else {
+      addCandidate(`${clean}.NS`, true);
+      addCandidate(`${clean}.BO`, true);
+      addCandidate(clean, true);
+    }
   }
   const compact = strippedCorporate.replace(/[^A-Z0-9]/g, "");
   if (compact.length >= 2 && compact.length <= 14) {
@@ -1480,11 +1511,11 @@ async function fetchStockQuote(
         if (q && typeof q.price === "number" && q.price > 0) {
           let price = q.price;
           let change = q.change;
-          if (q.currency === "USD") {
-            const usdInr = await fetchLiveUsdInrRate();
-            price = Math.round(price * usdInr * 100) / 100;
+          if (q.currency && q.currency !== "INR") {
+            const fxRate = await fetchLiveFxRateToInr(q.currency);
+            price = Math.round(price * fxRate * 100) / 100;
             if (change !== undefined) {
-              change = Math.round(change * usdInr * 100) / 100;
+              change = Math.round(change * fxRate * 100) / 100;
             }
           }
 
@@ -1587,11 +1618,11 @@ async function fetchStockQuote(
               ? meta.regularMarketChange
               : undefined;
 
-        if (meta.currency === "USD") {
-          const usdInr = await fetchLiveUsdInrRate();
-          price = Math.round(price * usdInr * 100) / 100;
+        if (meta.currency && meta.currency !== "INR") {
+          const fxRate = await fetchLiveFxRateToInr(meta.currency);
+          price = Math.round(price * fxRate * 100) / 100;
           if (change !== undefined) {
-            change = Math.round(change * usdInr * 100) / 100;
+            change = Math.round(change * fxRate * 100) / 100;
           }
         }
 
@@ -1613,6 +1644,76 @@ async function fetchStockQuote(
           symbol: sym,
           isin: isin || undefined,
         };
+      }
+    } catch {}
+  }
+
+  // 3. Zero-Key Global Fallback: TradingView Global Multi-Exchange Scanner
+  const tvTickers: string[] = [];
+  for (const sym of candidates.slice(0, 4)) {
+    if (sym.endsWith(".NS")) tvTickers.push(`NSE:${sym.replace(/\.NS$/, "")}`);
+    else if (sym.endsWith(".BO")) tvTickers.push(`BSE:${sym.replace(/\.BO$/, "")}`);
+    else if (sym.endsWith(".DE")) tvTickers.push(`XETR:${sym.replace(/\.DE$/, "")}`);
+    else if (sym.endsWith(".L")) tvTickers.push(`LSE:${sym.replace(/\.L$/, "")}`);
+    else if (sym.endsWith(".T")) tvTickers.push(`TSE:${sym.replace(/\.T$/, "")}`);
+    else if (sym.endsWith(".HK")) tvTickers.push(`HKEX:${sym.replace(/\.HK$/, "")}`);
+    else if (sym.endsWith(".TO")) tvTickers.push(`TSX:${sym.replace(/\.TO$/, "")}`);
+    else if (!sym.includes(".")) {
+      tvTickers.push(`NASDAQ:${sym}`);
+      tvTickers.push(`NYSE:${sym}`);
+    }
+  }
+  if (tvTickers.length > 0) {
+    try {
+      const tvRes = await fetch("https://scanner.tradingview.com/global/scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          symbols: { tickers: tvTickers },
+          columns: ["name", "close", "change", "currency", "exchange"],
+        }),
+        signal: AbortSignal.timeout(4000),
+      });
+      if (tvRes.ok) {
+        const tvJson: any = await tvRes.json();
+        const row = (tvJson?.data || []).find((r: any) => r.d && typeof r.d[1] === "number" && r.d[1] > 0);
+        if (row) {
+          const rawPrice = row.d[1];
+          const changePct = typeof row.d[2] === "number" ? row.d[2] : 0;
+          const ccy = row.d[3] || "USD";
+          const fx = ccy !== "INR" ? await fetchLiveFxRateToInr(ccy) : 1;
+          const price = Math.round(rawPrice * fx * 100) / 100;
+          const prevClose = changePct !== 0 ? Math.round((price / (1 + changePct / 100)) * 100) / 100 : undefined;
+          return {
+            price,
+            prevClose,
+            symbol: candidates[0],
+            isin: isin || undefined,
+          };
+        }
+      }
+    } catch {}
+  }
+
+  // 4. Last-Resort Fallback: Marketstack EOD Latest (only if MARKETSTACK_API_KEY is set; conserves 100 req/mo limit)
+  const marketstackKey = process.env.MARKETSTACK_API_KEY || process.env.Marketstackapikey || process.env.Marketstack;
+  if (marketstackKey && candidates.length > 0) {
+    try {
+      const msSym = candidates[0];
+      const msRes = await fetch(
+        `https://api.marketstack.com/v2/eod/latest?access_key=${encodeURIComponent(marketstackKey)}&symbols=${encodeURIComponent(msSym)}`,
+        { signal: AbortSignal.timeout(4000) }
+      );
+      if (msRes.ok) {
+        const msData: any = await msRes.json();
+        const item = msData?.data?.[0];
+        if (item && typeof item.close === "number" && item.close > 0) {
+          const ccy = item.price_currency || "USD";
+          const fx = ccy !== "INR" ? await fetchLiveFxRateToInr(ccy) : 1;
+          const price = Math.round(item.close * fx * 100) / 100;
+          const prevClose = typeof item.open === "number" && item.open > 0 ? Math.round(item.open * fx * 100) / 100 : undefined;
+          return { price, prevClose, symbol: msSym, isin: isin || undefined };
+        }
       }
     } catch {}
   }
@@ -1721,18 +1822,34 @@ const COMMON_CRYPTO_TYPOS: Record<string, string> = {
   shiba: 'shiba inu',
 };
 
-async function resolveCryptoMeta(
-  nameOrTicker: string
-): Promise<{ coinId: string | null; symbol: string | null; candidates: string[] }> {
-  if (!nameOrTicker) return { coinId: null, symbol: null, candidates: [] };
+function roundInrCryptoPrice(val: number): number {
+  if (!Number.isFinite(val) || val <= 0) return 0;
+  if (val >= 1) return Math.round(val * 100) / 100;
+  if (val >= 0.0001) return Math.round(val * 1e6) / 1e6;
+  return Math.round(val * 1e8) / 1e8;
+}
 
-  const raw = nameOrTicker.trim().toLowerCase();
+async function resolveCryptoMeta(
+  nameOrTicker: string,
+  knownTicker?: string
+): Promise<{ coinId: string | null; symbol: string | null; candidates: string[] }> {
+  if (!nameOrTicker && !knownTicker) return { coinId: null, symbol: null, candidates: [] };
+
+  const raw = (nameOrTicker || knownTicker || '').trim().toLowerCase();
 
   // 1. Direct typo check
   const typoResolved = COMMON_CRYPTO_TYPOS[raw] || raw;
 
-  // 2. Word-boundary cleaning (preserves tokens like 'bitcoin', 'dogecoin', 'litecoin')
-  const clean = typoResolved
+  // 2. Extract parenthetical ticker e.g. "Bitcoin (BTC)" -> "btc", strip pair/exchange suffixes
+  const parenMatch = typoResolved.match(/\(([a-z0-9]{2,12})\)/i);
+  const withoutParens = typoResolved.replace(/\([^)]*\)/g, ' ');
+  const strippedPair = withoutParens
+    .replace(/[-/](inr|usdt|usdc|usd|busd)\b/gi, '')
+    .replace(/(usdt|usdc|busd)$/i, (m, _p, offset, str) => (offset >= 2 && str.length > m.length + 1 ? '' : m))
+    .replace(/\s+[-–—:]\s+(spot|coindcx|wazirx|binance|coinbase|coinswitch|mudrex|zebpay|kraken|okx).*$/i, '');
+
+  // Word-boundary cleaning (preserves tokens like 'bitcoin', 'dogecoin', 'litecoin')
+  const clean = strippedPair
     .replace(/\b(coin|token|crypto|cryptocurrency|currency)\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -1740,11 +1857,14 @@ async function resolveCryptoMeta(
   const candidates: string[] = [];
   const addSym = (s?: string | null) => {
     if (!s) return;
-    const upper = s.trim().toUpperCase();
+    const upper = s.trim().toUpperCase().replace(/[-/](INR|USDT|USDC|USD)$/i, '');
     if (upper.length >= 2 && upper.length <= 14 && !candidates.includes(upper)) {
       candidates.push(upper);
     }
   };
+
+  if (knownTicker) addSym(knownTicker);
+  if (parenMatch?.[1]) addSym(parenMatch[1]);
 
   // If user entered a bare ticker (e.g. BTC, ETH, KAS, SUI, PEPE, WIF, POPCAT, etc.)
   if (/^[a-z0-9]{2,14}$/i.test(clean)) {
@@ -1834,6 +1954,118 @@ async function resolveCryptoMeta(
 
 let lastKnownLiveUsdInrRate: number | null = null;
 let lastUsdInrFetchedAt = 0;
+let lastKnownUsdRatesTable: Record<string, number> | null = null;
+let lastUsdRatesFetchedAt = 0;
+
+async function getUsdFxTable(): Promise<Record<string, number> | null> {
+  const now = Date.now();
+  if (lastKnownUsdRatesTable && now - lastUsdRatesFetchedAt < 10 * 60 * 1000) {
+    return lastKnownUsdRatesTable;
+  }
+
+  // 1. Primary: Open Exchange Rates (150+ currencies including INR)
+  try {
+    const res = await fetch('https://open.er-api.com/v6/latest/USD', {
+      signal: AbortSignal.timeout(3500),
+    });
+    if (res.ok) {
+      const data: any = await res.json();
+      if (data?.rates && typeof data.rates.INR === 'number' && data.rates.INR > 0) {
+        lastKnownUsdRatesTable = data.rates;
+        lastUsdRatesFetchedAt = now;
+        lastKnownLiveUsdInrRate = data.rates.INR;
+        lastUsdInrFetchedAt = now;
+        return data.rates;
+      }
+    }
+  } catch { }
+
+  // 2. Secondary: Fawazahmed0 Currency API (150+ currencies)
+  try {
+    const res = await fetch('https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json', {
+      signal: AbortSignal.timeout(3500),
+    });
+    if (res.ok) {
+      const data: any = await res.json();
+      if (data?.usd && typeof data.usd.inr === 'number' && data.usd.inr > 0) {
+        const upperRates: Record<string, number> = {};
+        for (const [k, v] of Object.entries(data.usd)) {
+          if (typeof v === 'number' && v > 0) upperRates[k.toUpperCase()] = v;
+        }
+        lastKnownUsdRatesTable = upperRates;
+        lastUsdRatesFetchedAt = now;
+        lastKnownLiveUsdInrRate = upperRates.INR;
+        lastUsdInrFetchedAt = now;
+        return upperRates;
+      }
+    }
+  } catch { }
+
+  return lastKnownUsdRatesTable;
+}
+
+/**
+ * Converts any world currency (USD, EUR, GBP, GBp pence, JPY, HKD, CAD, AUD, SGD, CHF, etc.) to INR.
+ */
+async function fetchLiveFxRateToInr(currency: string): Promise<number> {
+  if (!currency) return 1;
+  const raw = currency.trim();
+  if (raw === 'INR') return 1;
+
+  // Handle Yahoo Finance minor-unit currencies (pence, agorot, South African cents)
+  let divisor = 1;
+  let norm = raw.toUpperCase();
+  if (raw === 'GBp' || raw === 'GBX') {
+    norm = 'GBP';
+    divisor = 100;
+  } else if (raw === 'ILA') {
+    norm = 'ILS';
+    divisor = 100;
+  } else if (raw === 'ZAc') {
+    norm = 'ZAR';
+    divisor = 100;
+  }
+
+  if (norm === 'USD') {
+    return (await fetchLiveUsdInrRate()) / divisor;
+  }
+
+  const table = await getUsdFxTable();
+  if (table && typeof table.INR === 'number' && typeof table[norm] === 'number' && table[norm] > 0) {
+    return (table.INR / table[norm]) / divisor;
+  }
+
+  // Fallback: Yahoo Finance direct FX pair (e.g. EURINR=X, GBPINR=X, JPYINR=X)
+  try {
+    const res = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(norm)}INR=X`, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(3500),
+    });
+    if (res.ok) {
+      const data: any = await res.json();
+      const rate = data?.chart?.result?.[0]?.meta?.regularMarketPrice;
+      if (typeof rate === 'number' && rate > 0) {
+        return rate / divisor;
+      }
+    }
+  } catch { }
+
+  // Final fallback: Frankfurter ECB
+  try {
+    const res = await fetch(`https://api.frankfurter.app/latest?from=${encodeURIComponent(norm)}&to=INR`, {
+      signal: AbortSignal.timeout(3500),
+    });
+    if (res.ok) {
+      const data: any = await res.json();
+      const rate = data?.rates?.INR;
+      if (typeof rate === 'number' && rate > 0) {
+        return rate / divisor;
+      }
+    }
+  } catch { }
+
+  return 1;
+}
 
 async function fetchLiveUsdInrRate(): Promise<number> {
   const now = Date.now();
@@ -1890,19 +2122,36 @@ async function fetchLiveUsdInrRate(): Promise<number> {
     }
   } catch { }
 
-  // 4. In-memory session cache: uses last verified live rate fetched from market
+  // 4. Quaternary: Fawazahmed0 Currency API (free CDN-backed live FX)
+  try {
+    const res = await fetch('https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json', {
+      signal: AbortSignal.timeout(3500),
+    });
+    if (res.ok) {
+      const data: any = await res.json();
+      const rate = data?.usd?.inr;
+      if (typeof rate === 'number' && rate > 0) {
+        lastKnownLiveUsdInrRate = rate;
+        lastUsdInrFetchedAt = now;
+        return rate;
+      }
+    }
+  } catch { }
+
+  // 5. In-memory session cache: uses last verified live rate fetched from market
   if (lastKnownLiveUsdInrRate !== null && lastKnownLiveUsdInrRate > 0) {
     return lastKnownLiveUsdInrRate;
   }
 
-  // 5. Offline initial fallback matching current market forex rate
-  return 95.8;
+  // 6. Offline initial fallback matching current market forex rate
+  return 93.0;
 }
 
 async function fetchCryptoPrice(
-  name: string
+  name: string,
+  knownTicker?: string
 ): Promise<{ price: number; prevClose?: number; symbol?: string } | null> {
-  const { coinId, symbol, candidates } = await resolveCryptoMeta(name);
+  const { coinId, symbol, candidates } = await resolveCryptoMeta(name, knownTicker);
   const targets: string[] = [];
   if (symbol && !targets.includes(symbol)) targets.push(symbol);
   for (const c of candidates) {
@@ -1910,9 +2159,111 @@ async function fetchCryptoPrice(
   }
   if (targets.length === 0) targets.push(name.trim().toUpperCase());
 
+  const freeCryptoKey = process.env.FREECRYPTOAPI_KEY || process.env.Freecryptoapi;
+
   for (const targetSymbol of targets.slice(0, 3)) {
-    // ── Tier 1: Yahoo Finance Direct -INR Crypto Pair ──
-    // Matches official universal Indian Rupee spot rates (CoinMarketCap, Google Finance)
+    // ── Tier 0: FreeCryptoAPI (100,000 req/mo, Binance-matched precision, USD -> live INR) ──
+    if (freeCryptoKey) {
+      try {
+        const fcRes = await fetch(
+          `https://api.freecryptoapi.com/v1/getData?symbol=${encodeURIComponent(targetSymbol)}`,
+          { headers: { Authorization: `Bearer ${freeCryptoKey}` }, signal: AbortSignal.timeout(3500) }
+        );
+        if (fcRes.ok) {
+          const fcData: any = await fcRes.json();
+          const item = fcData?.symbols?.[0];
+          const usdPrice = parseFloat(item?.last);
+          if (!isNaN(usdPrice) && usdPrice > 0) {
+            const usdInr = await fetchLiveUsdInrRate();
+            const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
+            const changePct = parseFloat(item?.daily_change_percentage || '0');
+            const prevClose = changePct !== 0 ? roundInrCryptoPrice(inrPrice / (1 + changePct / 100)) : undefined;
+            if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: `${targetSymbol}-USD` };
+          }
+        }
+      } catch { }
+    }
+
+    // ── Tier 1: Binance Vision & OKX Global Spot API (closest zero-key match to FreeCryptoAPI) ──
+    try {
+      const bRes = await fetch(
+        `https://data-api.binance.vision/api/v3/ticker/24hr?symbol=${encodeURIComponent(targetSymbol)}USDT`,
+        { signal: AbortSignal.timeout(3000) }
+      );
+      if (bRes.ok) {
+        const bData: any = await bRes.json();
+        const usdPrice = parseFloat(bData.lastPrice);
+        if (!isNaN(usdPrice) && usdPrice > 0) {
+          const usdInr = await fetchLiveUsdInrRate();
+          const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
+          const changePct = parseFloat(bData.priceChangePercent || '0');
+          const prevClose = changePct !== 0 ? roundInrCryptoPrice(inrPrice / (1 + changePct / 100)) : undefined;
+          if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: `${targetSymbol}USDT` };
+        }
+      }
+    } catch { }
+
+    try {
+      const okxRes = await fetch(
+        `https://www.okx.com/api/v5/market/ticker?instId=${encodeURIComponent(targetSymbol)}-USDT`,
+        { signal: AbortSignal.timeout(3000) }
+      );
+      if (okxRes.ok) {
+        const okxJson: any = await okxRes.json();
+        const ticker = okxJson?.data?.[0];
+        const usdPrice = parseFloat(ticker?.last);
+        if (!isNaN(usdPrice) && usdPrice > 0) {
+          const usdInr = await fetchLiveUsdInrRate();
+          const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
+          const openUsd = parseFloat(ticker?.open24h);
+          const prevClose = !isNaN(openUsd) && openUsd > 0 ? roundInrCryptoPrice(openUsd * usdInr) : undefined;
+          if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: `${targetSymbol}-USDT` };
+        }
+      }
+    } catch { }
+
+    // ── Tier 2: Coinbase Exchange Stats API (USD -> live INR, zero-key, US-friendly) ──
+    if (targetSymbol !== 'USDT' && targetSymbol !== 'USDC') {
+      try {
+        const cbRes = await fetch(
+          `https://api.exchange.coinbase.com/products/${encodeURIComponent(targetSymbol)}-USD/stats`,
+          { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(3000) }
+        );
+        if (cbRes.ok) {
+          const cbData: any = await cbRes.json();
+          const usdPrice = parseFloat(cbData?.last);
+          if (!isNaN(usdPrice) && usdPrice > 0) {
+            const usdInr = await fetchLiveUsdInrRate();
+            const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
+            const openUsd = parseFloat(cbData?.open);
+            const prevClose = !isNaN(openUsd) && openUsd > 0 ? roundInrCryptoPrice(openUsd * usdInr) : undefined;
+            if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: `${targetSymbol}-USD` };
+          }
+        }
+      } catch { }
+    }
+
+    // ── Tier 3: KuCoin Public Spot API (covers long-tail altcoins & memecoins) ──
+    try {
+      const kcRes = await fetch(
+        `https://api.kucoin.com/api/v1/market/stats?symbol=${encodeURIComponent(targetSymbol)}-USDT`,
+        { signal: AbortSignal.timeout(3000) }
+      );
+      if (kcRes.ok) {
+        const kcJson: any = await kcRes.json();
+        const kcData = kcJson?.data;
+        const usdPrice = parseFloat(kcData?.last);
+        if (!isNaN(usdPrice) && usdPrice > 0) {
+          const usdInr = await fetchLiveUsdInrRate();
+          const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
+          const changeRate = parseFloat(kcData?.changeRate || '0');
+          const prevClose = changeRate !== 0 ? roundInrCryptoPrice(inrPrice / (1 + changeRate)) : undefined;
+          if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: `${targetSymbol}-USDT` };
+        }
+      }
+    } catch { }
+
+    // ── Tier 4: Yahoo Finance Direct -INR Crypto Pair ──
     try {
       const yRes = await fetch(
         `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(targetSymbol)}-INR`,
@@ -1922,7 +2273,7 @@ async function fetchCryptoPrice(
         const d: any = await yRes.json();
         const meta = d?.chart?.result?.[0]?.meta;
         if (meta && typeof meta.regularMarketPrice === 'number' && meta.regularMarketPrice > 0) {
-          const price = meta.regularMarketPrice;
+          const price = roundInrCryptoPrice(meta.regularMarketPrice);
           const change =
             typeof meta.fulldayChange === 'number'
               ? meta.fulldayChange
@@ -1935,35 +2286,7 @@ async function fetchCryptoPrice(
       }
     } catch { }
 
-    // ── Tier 2: Binance Global Spot API (24hr Ticker) ──
-    // World's #1 most liquid cryptocurrency market — ultra low latency, zero rate limits
-    try {
-      let bRes: Response | null = null;
-      try {
-        bRes = await fetch(`https://api.binance.com/api/v3/ticker/24hr?symbol=${targetSymbol}USDT`, {
-          signal: AbortSignal.timeout(3000),
-        });
-      } catch {
-        bRes = await fetch(`https://data-api.binance.vision/api/v3/ticker/24hr?symbol=${targetSymbol}USDT`, {
-          signal: AbortSignal.timeout(3000),
-        });
-      }
-
-      if (bRes && bRes.ok) {
-        const bData: any = await bRes.json();
-        const usdPrice = parseFloat(bData.lastPrice);
-        if (!isNaN(usdPrice) && usdPrice > 0) {
-          const usdInr = await fetchLiveUsdInrRate();
-          const inrPrice = Math.round(usdPrice * usdInr * 100) / 100;
-          const changePct = parseFloat(bData.priceChangePercent || '0');
-          const prevClose = changePct !== 0 ? inrPrice / (1 + changePct / 100) : undefined;
-          return { price: inrPrice, prevClose, symbol: `${targetSymbol}USDT` };
-        }
-      }
-    } catch { }
-
-    // ── Tier 3: TradingView Crypto Multi-Exchange Scanner ──
-    // Queries Binance, Bybit, Gate.io, MEXC, KuCoin, OKX, Coinbase covering virtually ALL coins/tokens
+    // ── Tier 5: TradingView Crypto Multi-Exchange Scanner ──
     try {
       const tvRes = await fetch('https://scanner.tradingview.com/crypto/scan', {
         method: 'POST',
@@ -1992,14 +2315,14 @@ async function fetchCryptoPrice(
           const usdPrice = best.d[0];
           const changePct = best.d[1] || 0;
           const usdInr = await fetchLiveUsdInrRate();
-          const inrPrice = Math.round(usdPrice * usdInr * 100) / 100;
-          const prevClose = changePct !== 0 ? inrPrice / (1 + changePct / 100) : undefined;
-          return { price: inrPrice, prevClose, symbol: best.s };
+          const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
+          const prevClose = changePct !== 0 ? roundInrCryptoPrice(inrPrice / (1 + changePct / 100)) : undefined;
+          if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: best.s };
         }
       }
     } catch { }
 
-    // ── Tier 4: CoinGecko INR Simple Price ──
+    // ── Tier 6: CoinGecko INR Simple Price ──
     const geckoIds = [coinId, targetSymbol.toLowerCase()].filter(Boolean);
     for (const gid of geckoIds) {
       try {
@@ -2011,16 +2334,16 @@ async function fetchCryptoPrice(
           const data: any = await res.json();
           const coinData = data?.[gid as string];
           if (coinData && typeof coinData.inr === 'number' && coinData.inr > 0) {
-            const price = coinData.inr;
+            const price = roundInrCryptoPrice(coinData.inr);
             const changePct = coinData.inr_24h_change || 0;
-            const prevClose = changePct !== 0 ? price / (1 + changePct / 100) : undefined;
+            const prevClose = changePct !== 0 ? roundInrCryptoPrice(price / (1 + changePct / 100)) : undefined;
             return { price, prevClose, symbol: (gid as string).toUpperCase() };
           }
         }
       } catch { }
     }
 
-    // ── Tier 5: Domestic Indian Exchange (CoinDCX / WazirX) Fallback ──
+    // ── Tier 7: Domestic Indian Exchange (CoinDCX) Fallback ──
     try {
       const dcxRes = await fetch('https://api.coindcx.com/exchange/ticker', {
         signal: AbortSignal.timeout(3000),
@@ -2029,15 +2352,15 @@ async function fetchCryptoPrice(
         const list: any[] = await dcxRes.json();
         const match = list.find((t: any) => t.market === `${targetSymbol}INR`);
         if (match && typeof match.last_price === 'string' && parseFloat(match.last_price) > 0) {
-          const price = parseFloat(match.last_price);
+          const price = roundInrCryptoPrice(parseFloat(match.last_price));
           const changePct = parseFloat(match.change_24_hour || '0');
-          const prevClose = changePct !== 0 ? price / (1 + changePct / 100) : undefined;
+          const prevClose = changePct !== 0 ? roundInrCryptoPrice(price / (1 + changePct / 100)) : undefined;
           return { price, prevClose, symbol: match.market };
         }
       }
     } catch { }
 
-    // ── Tier 6: Yahoo Finance USD Fallback ──
+    // ── Tier 8: Yahoo Finance USD Fallback ──
     try {
       const chartRes = await fetch(
         `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(targetSymbol)}-USD`,
@@ -2048,7 +2371,7 @@ async function fetchCryptoPrice(
         const meta = data?.chart?.result?.[0]?.meta;
         if (meta && typeof meta.regularMarketPrice === 'number' && meta.regularMarketPrice > 0) {
           const usdInr = await fetchLiveUsdInrRate();
-          const price = Math.round(meta.regularMarketPrice * usdInr * 100) / 100;
+          const price = roundInrCryptoPrice(meta.regularMarketPrice * usdInr);
           const change =
             typeof meta.fulldayChange === 'number'
               ? meta.fulldayChange * usdInr
@@ -4500,9 +4823,10 @@ async function runSyncLiveMarketPrices(
                 }
               }
             } else if (task.assetType === "crypto") {
-              const cry = await fetchCryptoPrice(task.name);
+              const cry = await fetchCryptoPrice(task.name, resolvedTicker);
               if (cry && cry.price > 0) {
                 livePrice = cry.price;
+                if (cry.symbol && !resolvedTicker) resolvedTicker = cry.symbol;
               }
             } else if (task.assetType === "gold") {
               const gRes = await resolveGoldAssetPrice(ctx, {
@@ -4926,7 +5250,7 @@ export const fetchLivePrice = action({
     }
 
     if (assetType === "crypto") {
-      return await fetchCryptoPrice(name);
+      return await fetchCryptoPrice(name, ticker);
     }
 
     if (assetType === "gold") {
@@ -5015,9 +5339,10 @@ export const fetchBatchLivePrices = action({
             .replace(/[-_\s]+(?:EQ|BE|SM|ST|BL|BZ)$/i, "")
             .replace(/[\[\(]?(?:EQ|BE|SM|ST|BL|BZ)[\]\)]?$/i, "")
             .trim();
-          if (cleanTicker.endsWith(".NS") || cleanTicker.endsWith(".BO")) {
+          if (cleanTicker.includes(".")) {
             tickersToBatch.push(cleanTicker);
-          } else if (/^[A-Z0-9.\-]{1,14}$/.test(cleanTicker)) {
+          } else if (/^[A-Z0-9\-]{1,14}$/.test(cleanTicker)) {
+            tickersToBatch.push(cleanTicker);
             tickersToBatch.push(`${cleanTicker}.NS`);
             tickersToBatch.push(`${cleanTicker}.BO`);
           }
@@ -5081,7 +5406,7 @@ export const fetchBatchLivePrices = action({
               }
               // STRICT: Never fall back to stock prices for mutual funds!
             } else if (assetType === "crypto") {
-              res = await fetchCryptoPrice(name);
+              res = await fetchCryptoPrice(name, ticker);
             } else if (assetType === "gold") {
               res = await resolveGoldAssetPrice(ctx, {
                 name,
@@ -5370,201 +5695,193 @@ export const searchMarketAssets = action({
       }
     }
 
-    // 2. Indian Stocks & ETFs Search (NSE & BSE)
+    // 2. Global & Indian Stocks & ETFs Search (Dynamic across ALL world exchanges)
     if (shouldSearchStocks) {
       try {
         const clean = q.trim().toUpperCase();
-        const lowerQ = q.trim().toLowerCase();
-
-        const INDIAN_STOCK_ALIASES: Record<string, string[]> = {
-          zomato: ["ETERNAL", "ZOMATO"],
-          "tata motors": ["TMPV", "TMCV"],
-          tatamotors: ["TMPV", "TMCV"],
-          "l&t": ["LT"],
-          larsen: ["LT"],
-          airtel: ["BHARTIARTL"],
-          "bharti airtel": ["BHARTIARTL"],
-          dmart: ["DMART"],
-          "m&m": ["M&M"],
-          mahindra: ["M&M"],
-          "bajaj finance": ["BAJFINANCE"],
-          "bajaj finserv": ["BAJAJFINSV"],
-          reliance: ["RELIANCE"],
-          sbi: ["SBIN"],
-          "state bank": ["SBIN"],
-          "hdfc bank": ["HDFCBANK"],
-          "icici bank": ["ICICIBANK"],
-          "axis bank": ["AXISBANK"],
-          "kotak bank": ["KOTAKBANK"],
-          infy: ["INFY"],
-          infosys: ["INFY"],
-          tcs: ["TCS"],
-          wipro: ["WIPRO"],
-          hcl: ["HCLTECH"],
-          itc: ["ITC"],
-          maruti: ["MARUTI"],
-          titan: ["TITAN"],
-          ntpc: ["NTPC"],
-          ongc: ["ONGC"],
-          powergrid: ["POWERGRID"],
-          "coal india": ["COALINDIA"],
-          "tata steel": ["TATASTEEL"],
-          "jsw steel": ["JSWSTEEL"],
-          vedanta: ["VEDL"],
-          hal: ["HAL"],
-          bel: ["BEL"],
-          bhel: ["BHEL"],
-          ireda: ["IREDA"],
-          irfc: ["IRFC"],
-          rvnl: ["RVNL"],
-          irctc: ["IRCTC"],
-          suzlon: ["SUZLON"],
-          trent: ["TRENT"],
-          swiggy: ["SWIGGY"],
-          paytm: ["PAYTM"],
-          nykaa: ["NYKAA"],
-          niftybees: ["NIFTYBEES"],
-          "nifty bees": ["NIFTYBEES"],
-          goldbees: ["GOLDBEES"],
-          "gold bees": ["GOLDBEES"],
-          silverbees: ["SILVERBEES"],
-          "silver bees": ["SILVERBEES"],
-          bankbees: ["BANKBEES"],
-          "bank bees": ["BANKBEES"],
-          itbees: ["ITBEES"],
-          "it bees": ["ITBEES"],
-          juniorbees: ["JUNIORBEES"],
-        };
-
-        const aliasList = INDIAN_STOCK_ALIASES[lowerQ] || [];
-        const queriesToSearch = [clean, ...aliasList];
         const quoteMap = new Map<string, any>();
 
-        for (const queryTerm of queriesToSearch) {
+        try {
+          let yRes: Response | null = null;
           try {
-            let yRes: Response | null = null;
+            yRes = await fetch(
+              `https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q.trim())}&quotesCount=15&newsCount=0`,
+              { headers: STANDARD_HEADERS, signal: AbortSignal.timeout(3500) }
+            );
+          } catch {
             try {
               yRes = await fetch(
-                `https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(queryTerm)}&quotesCount=8`,
-                { headers: STANDARD_HEADERS, signal: AbortSignal.timeout(3000) }
+                `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q.trim())}&quotesCount=15&newsCount=0`,
+                { headers: STANDARD_HEADERS, signal: AbortSignal.timeout(3500) }
               );
-            } catch {
-              try {
-                yRes = await fetch(
-                  `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(queryTerm)}&quotesCount=8`,
-                  { headers: STANDARD_HEADERS, signal: AbortSignal.timeout(3000) }
-                );
-              } catch {}
-            }
-
-            if (yRes && yRes.ok) {
-              const yData: any = await yRes.json();
-              const quotes: any[] = yData?.quotes || [];
-              for (const item of quotes) {
-                if (!item.symbol || item.symbol.startsWith("^") || item.symbol.includes("=F")) continue;
-                const sym = item.symbol.toUpperCase();
-                const isIndian = sym.endsWith(".NS") || sym.endsWith(".BO") || item.exchange === "NSI" || item.exchange === "BOM";
-                if (isIndian && !quoteMap.has(sym)) {
-                  quoteMap.set(sym, item);
-                }
-              }
-            }
-          } catch {}
-          if (quoteMap.size >= 6) break;
-        }
-
-        const indianQuotes = Array.from(quoteMap.values());
-
-        // Bare ticker auto-injection (e.g. ZOMATO, TATAMOTORS, INFY, RELIANCE)
-        if (/^[A-Z0-9]{2,14}$/.test(clean)) {
-          if (!indianQuotes.some((item) => item.symbol.toUpperCase().startsWith(clean))) {
-            indianQuotes.unshift({
-              symbol: `${clean}.NS`,
-              shortname: clean,
-              exchange: "NSI",
-            });
-          }
-        }
-
-        const topStocks = indianQuotes.slice(0, 5);
-
-          // Fetch price for top stocks in a single batched connection
-          try {
-            const batchMap = await fetchBatchYahooQuotes(topStocks.map((s) => s.symbol));
-            for (const stk of topStocks) {
-              const q = batchMap.get(stk.symbol.toUpperCase());
-              if (q && q.price > 0) {
-                stk.price = q.price;
-                stk.prevClose = q.prevClose;
-                stk.change = q.change;
-                stk.changePercent = q.changePercent;
-              }
-            }
-          } catch {}
-
-          // Fallback to chart endpoint with jitter only for items missing from batch
-          const missingStocks = topStocks.filter((s) => !s.price);
-          for (let mIdx = 0; mIdx < missingStocks.length; mIdx++) {
-            const stk = missingStocks[mIdx];
-            if (mIdx > 0) {
-              await sleepWithJitter(150, 300);
-            }
-            try {
-              const sym = stk.symbol;
-              let cRes: Response | null = null;
-              try {
-                cRes = await fetch(
-                  `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=1d&range=1d`,
-                  { headers: STANDARD_HEADERS, signal: AbortSignal.timeout(2500) }
-                );
-              } catch {
-                try {
-                  cRes = await fetch(
-                    `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=1d&range=1d`,
-                    { headers: STANDARD_HEADERS, signal: AbortSignal.timeout(2500) }
-                  );
-                } catch {
-                  try {
-                    cRes = await fetch(
-                      `https://query3.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=1d&range=1d`,
-                      { headers: STANDARD_HEADERS, signal: AbortSignal.timeout(2500) }
-                    );
-                  } catch {}
-                }
-              }
-              if (cRes && cRes.ok) {
-                const cData: any = await cRes.json();
-                const meta = cData?.chart?.result?.[0]?.meta;
-                if (meta && typeof meta.regularMarketPrice === "number") {
-                  stk.price = meta.regularMarketPrice;
-                  stk.prevClose = meta.previousClose || meta.chartPreviousClose;
-                  const change =
-                    typeof meta.regularMarketChange === "number"
-                      ? meta.regularMarketChange
-                      : meta.regularMarketPrice - (stk.prevClose || meta.regularMarketPrice);
-                  stk.change = change;
-                  stk.changePercent =
-                    stk.prevClose && stk.prevClose > 0
-                      ? Number(((change / stk.prevClose) * 100).toFixed(2))
-                      : 0;
-                }
-              }
             } catch {}
           }
 
-          results.stocks = topStocks.map((s) => ({
-            symbol: s.symbol.toUpperCase(),
+          if (yRes && yRes.ok) {
+            const yData: any = await yRes.json();
+            const quotes: any[] = yData?.quotes || [];
+            for (const item of quotes) {
+              if (!item.symbol || item.symbol.startsWith("^") || item.symbol.includes("=F") || item.symbol.includes("=X")) continue;
+              const qType = (item.quoteType || "").toUpperCase();
+              if (qType && qType !== "EQUITY" && qType !== "ETF") continue;
+              const sym = item.symbol.toUpperCase();
+              if (!quoteMap.has(sym)) {
+                quoteMap.set(sym, item);
+              }
+            }
+          }
+        } catch {}
+
+        // Rank exact ticker match first, then Indian NSE/BSE, then global exchanges
+        const allQuotes = Array.from(quoteMap.values()).sort((a, b) => {
+          const aSym = a.symbol.toUpperCase();
+          const bSym = b.symbol.toUpperCase();
+          const aExact = aSym === clean || aSym.replace(/\.(NS|BO)$/i, "") === clean;
+          const bExact = bSym === clean || bSym.replace(/\.(NS|BO)$/i, "") === clean;
+          if (aExact && !bExact) return -1;
+          if (!aExact && bExact) return 1;
+          const aIn = aSym.endsWith(".NS") || aSym.endsWith(".BO");
+          const bIn = bSym.endsWith(".NS") || bSym.endsWith(".BO");
+          if (aIn && !bIn) return -1;
+          if (!aIn && bIn) return 1;
+          return 0;
+        });
+
+        const topStocks = allQuotes.slice(0, 8);
+
+        // Fetch live INR-normalized prices for top matches in a single batched connection
+        try {
+          const batchMap = await fetchBatchYahooQuotes(topStocks.map((s) => s.symbol));
+          for (const stk of topStocks) {
+            const qQuote = batchMap.get(stk.symbol.toUpperCase());
+            if (qQuote && qQuote.price > 0) {
+              stk.price = qQuote.price;
+              stk.prevClose = qQuote.prevClose;
+              stk.change = qQuote.change;
+              stk.changePercent = qQuote.changePercent;
+            }
+          }
+        } catch {}
+
+        // Fallback to chart endpoint with jitter only for items missing from batch
+        const missingStocks = topStocks.filter((s) => !s.price);
+        for (let mIdx = 0; mIdx < missingStocks.length; mIdx++) {
+          const stk = missingStocks[mIdx];
+          if (mIdx > 0) {
+            await sleepWithJitter(120, 250);
+          }
+          try {
+            const sym = stk.symbol;
+            let cRes: Response | null = null;
+            try {
+              cRes = await fetch(
+                `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=1d&range=1d`,
+                { headers: STANDARD_HEADERS, signal: AbortSignal.timeout(2500) }
+              );
+            } catch {
+              try {
+                cRes = await fetch(
+                  `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=1d&range=1d`,
+                  { headers: STANDARD_HEADERS, signal: AbortSignal.timeout(2500) }
+                );
+              } catch {}
+            }
+            if (cRes && cRes.ok) {
+              const cData: any = await cRes.json();
+              const meta = cData?.chart?.result?.[0]?.meta;
+              if (meta && typeof meta.regularMarketPrice === "number") {
+                const fx = meta.currency && meta.currency !== "INR" ? await fetchLiveFxRateToInr(meta.currency) : 1;
+                stk.price = Math.round(meta.regularMarketPrice * fx * 100) / 100;
+                const rawPrev = meta.previousClose || meta.chartPreviousClose;
+                stk.prevClose = rawPrev ? Math.round(rawPrev * fx * 100) / 100 : undefined;
+                const rawChange =
+                  typeof meta.regularMarketChange === "number"
+                    ? meta.regularMarketChange * fx
+                    : stk.price - (stk.prevClose || stk.price);
+                stk.change = Math.round(rawChange * 100) / 100;
+                stk.changePercent =
+                  stk.prevClose && stk.prevClose > 0
+                    ? Number(((stk.change / stk.prevClose) * 100).toFixed(2))
+                    : 0;
+              }
+            }
+          } catch {}
+        }
+
+        const EXCHANGE_LABELS: Record<string, string> = {
+          NSI: "NSE",
+          BOM: "BSE",
+          NMS: "NASDAQ",
+          NGM: "NASDAQ",
+          NCM: "NASDAQ",
+          NYQ: "NYSE",
+          ASE: "AMEX",
+          PCX: "NYSE ARCA",
+          LSE: "LSE",
+          GER: "XETRA",
+          FRA: "FRANKFURT",
+          PAR: "EURONEXT",
+          AMS: "EURONEXT",
+          TYO: "TSE",
+          HKG: "HKEX",
+          TOR: "TSX",
+          ASX: "ASX",
+          SES: "SGX",
+          EBS: "SIX",
+          KSC: "KRX",
+        };
+
+        results.stocks = topStocks.map((s) => {
+          const sym = s.symbol.toUpperCase();
+          const exCode = (s.exchange || "").toUpperCase();
+          const exDisplay = sym.endsWith(".NS")
+            ? "NSE"
+            : sym.endsWith(".BO")
+            ? "BSE"
+            : EXCHANGE_LABELS[exCode] || s.exchDisp || exCode || "GLOBAL";
+
+          return {
+            symbol: sym,
             name: s.shortname || s.longname || s.symbol,
             price: s.price,
             prevClose: s.prevClose,
             change: s.change,
             changePercent: s.changePercent,
-            exchange: s.symbol.toUpperCase().endsWith(".NS")
-              ? "NSE"
-              : s.symbol.toUpperCase().endsWith(".BO")
-              ? "BSE"
-              : s.exchange || "NSE",
-          }));
+            exchange: exDisplay,
+          };
+        });
+
+        // Marketstack fallback (only invoked if primary dynamic search returned 0 stocks, preserving 100 req/mo quota)
+        const marketstackKey = process.env.MARKETSTACK_API_KEY || process.env.Marketstackapikey || process.env.Marketstack;
+        if (results.stocks.length === 0 && marketstackKey && /^[A-Z0-9.\-]{1,14}$/i.test(clean)) {
+          try {
+            const msRes = await fetch(
+              `https://api.marketstack.com/v2/eod/latest?access_key=${encodeURIComponent(marketstackKey)}&symbols=${encodeURIComponent(clean)}`,
+              { signal: AbortSignal.timeout(3500) }
+            );
+            if (msRes.ok) {
+              const msJson: any = await msRes.json();
+              const msList: any[] = msJson?.data || [];
+              results.stocks = await Promise.all(
+                msList
+                  .filter((item) => item.symbol && item.name)
+                  .map(async (item) => {
+                    const ccy = item.price_currency || "USD";
+                    const fx = ccy !== "INR" ? await fetchLiveFxRateToInr(ccy) : 1;
+                    const price = typeof item.close === "number" && item.close > 0 ? Math.round(item.close * fx * 100) / 100 : undefined;
+                    const prevClose = typeof item.open === "number" && item.open > 0 ? Math.round(item.open * fx * 100) / 100 : undefined;
+                    return {
+                      symbol: String(item.symbol).toUpperCase(),
+                      name: String(item.name),
+                      price,
+                      prevClose,
+                      exchange: String(item.exchange_code || item.exchange || "GLOBAL").toUpperCase(),
+                    };
+                  })
+              );
+            }
+          } catch {}
+        }
       } catch (err) {
         console.warn("[SearchMarketAssets] Stock search error:", err);
       }

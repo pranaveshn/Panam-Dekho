@@ -36,11 +36,11 @@ const STOCK_HEADER_PATTERNS = {
   name: /^(symbol|tradingsymbol|trading\s*symbol|ticker|etf\s*symbol|scrip|scrip\s*name|scrip\s*description|scrip\s*company|stock|stock\s*name|stock\s*symbol|stock\s*etf|etf|etf\s*name|company|company\s*name|company\s*scrip|security|security\s*name|security\s*description|name\s*of\s*(?:the\s*)?securit\w*|description\s*of\s*securities|instrument|instrument\s*name|holding|holding\s*name|particulars?|description|item|equity|asset|name)$/i,
   isin: /^(isin|isin\s*code|isin\s*no|isin\s*number|scrip\s*isin)$/i,
   qty: /^(qty|quantity|shares|volume|balance|closing\s*bal\w*|free\s*bal\w*|holding\s*qty|holding\s*quantity|available\s*qty|quantity\s*available|total\s*qty|total\s*quantity|net\s*qty|net\s*quantity|closing\s*qty|closing\s*quantity|settled\s*qty|demat\s*qty|pledged\s*qty|units|units?\s*held|balance\s*qty|free\s*qty|tradable\s*qty|current\s*balance|free\s*balance|allocated\s*quantity)$/i,
-  buyPrice: /^(buy\s*avg|buy\s*price|buy\s*cost|avg\s*cost|avg\s*price|average\s*price|avg\s*buy\s*price|avg\s*buy\s*rate|avg\s*buy|average\s*buy|cost\s*price|purchase\s*price|purchase\s*rate|avg\s*rate|buy\s*rate|cost|average\s*cost|purchase\s*cost\s*unit|cost\s*unit|wtd\s*avg\s*price|avg\s*purchase\s*price)(?:\s*(?:inr|rs))?$/i,
-  curPrice: /^(ltp|cmp|current\s*price|market\s*price|market\s*rate|current\s*market\s*price|current\s*rate|closing\s*price|closing\s*rate|close\s*price|close|last\s*price|last\s*traded\s*price|prev\s*close|previous\s*close|previous\s*closing\s*price|mkt\s*price|mkt\s*rate|rate|nav\s*ltp)(?:\s*(?:inr|rs))?$/i,
-  invested: /^(invested|invested\s*val\w*|invested\s*amount|total\s*cost|total\s*cost\s*basis|total\s*cost\s*value|cost\s*val\w*|total\s*invested|total\s*investment|investment\s*value|purchase\s*val\w*|purchase\s*cost|purchase\s*amt|buy\s*val\w*|total\s*buy\s*val\w*|net\s*invested|inv\s*amt|inv\s*val\w*|total\s*inv|amount\s*invested|book\s*value|cost\s*of\s*investment|cost)(?:\s*(?:inr|rs))?$/i,
-  currentVal: /^(cur\s*val\w*|current\s*val\w*|market\s*val\w*|present\s*val\w*|latest\s*val\w*|valuation|current\s*amount|total\s*val\w*|total\s*current\s*value|total\s*valuation|present\s*valuation|mkt\s*val\w*|value|market\s*value|current\s*value)(?:\s*(?:inr|rs))?$/i,
-  pnl: /^(p\s*l|pnl|profit|loss|gain|returns?|unrealized|unrealised|overall\s*gain|net\s*chg|net\s*change|total\s*p\s*l|total\s*gain|unrealized\s*p\s*l)(?:\s*(?:inr|rs))?$/i,
+  buyPrice: /^(buy\s*avg|buy\s*price|buy\s*cost|avg\s*cost|avg\s*price|average\s*price|avg\s*buy\s*price|avg\s*buy\s*rate|avg\s*buy|average\s*buy|cost\s*price|purchase\s*price|purchase\s*rate|avg\s*rate|buy\s*rate|cost|average\s*cost|purchase\s*cost\s*unit|cost\s*unit|wtd\s*avg\s*price|avg\s*purchase\s*price)(?:\s*(?:inr|rs|usd|eur|gbp|cad|aud|sgd|jpy|hkd))?$/i,
+  curPrice: /^(ltp|cmp|current\s*price|market\s*price|market\s*rate|current\s*market\s*price|current\s*rate|closing\s*price|closing\s*rate|close\s*price|close|last\s*price|last\s*traded\s*price|prev\s*close|previous\s*close|previous\s*closing\s*price|mkt\s*price|mkt\s*rate|rate|nav\s*ltp)(?:\s*(?:inr|rs|usd|eur|gbp|cad|aud|sgd|jpy|hkd))?$/i,
+  invested: /^(invested|invested\s*val\w*|invested\s*amount|total\s*cost|total\s*cost\s*basis|total\s*cost\s*value|cost\s*val\w*|total\s*invested|total\s*investment|investment\s*value|purchase\s*val\w*|purchase\s*cost|purchase\s*amt|buy\s*val\w*|total\s*buy\s*val\w*|net\s*invested|inv\s*amt|inv\s*val\w*|total\s*inv|amount\s*invested|book\s*value|cost\s*of\s*investment|cost)(?:\s*(?:inr|rs|usd|eur|gbp|cad|aud|sgd|jpy|hkd))?$/i,
+  currentVal: /^(cur\s*val\w*|current\s*val\w*|market\s*val\w*|present\s*val\w*|latest\s*val\w*|valuation|current\s*amount|total\s*val\w*|total\s*current\s*value|total\s*valuation|present\s*valuation|mkt\s*val\w*|value|market\s*value|current\s*value)(?:\s*(?:inr|rs|usd|eur|gbp|cad|aud|sgd|jpy|hkd))?$/i,
+  pnl: /^(p\s*l|pnl|profit|loss|gain|returns?|unrealized|unrealised|overall\s*gain|net\s*chg|net\s*change|total\s*p\s*l|total\s*gain|unrealized\s*p\s*l)(?:\s*(?:inr|rs|usd|eur|gbp|cad|aud|sgd|jpy|hkd))?$/i,
   sector: /^(sector|industry|theme)$/i,
 };
 
@@ -76,17 +76,41 @@ export function classifyEquitySubType(name: string, symbol?: string): { assetTyp
 }
 
 /**
- * Normalizes trading symbol to exchange format (e.g. TCS.NS or 500325.BO)
+ * Normalizes trading symbol to exchange format (e.g. TCS.NS, 500325.BO, AAPL, SAP.DE, 7203.T)
  */
-export function formatStockTicker(symbol?: string, bseCode?: string): string | undefined {
+export function formatStockTicker(
+  symbol?: string,
+  bseCode?: string,
+  isin?: string,
+  isInternational?: boolean
+): string | undefined {
   if (symbol && !/^\d+$/.test(symbol)) {
     const cleanSym = symbol.toUpperCase().replace(/\s+/g, '');
-    if (cleanSym.endsWith('.NS') || cleanSym.endsWith('.BO')) return cleanSym;
+    if (cleanSym.includes('.')) return cleanSym;
+    if (isin && isin.toUpperCase().startsWith('IN')) return `${cleanSym}.NS`;
+    const hasNonIndianIsin = Boolean(isin && !isin.toUpperCase().startsWith('IN'));
+    if (isInternational || hasNonIndianIsin) return cleanSym;
     return `${cleanSym}.NS`;
   }
   if (bseCode && /^\d{5,6}$/.test(bseCode)) {
     return `${bseCode}.BO`;
   }
+  if (symbol && /^\d+$/.test(symbol) && isInternational) {
+    return symbol.toUpperCase();
+  }
+  return undefined;
+}
+
+function detectCurrencyFromRowText(text: string): string | undefined {
+  if (!text) return undefined;
+  if (/[$]|(\bUSD\b)/i.test(text)) return 'USD';
+  if (/[€]|(\bEUR\b)/i.test(text)) return 'EUR';
+  if (/[£]|(\bGBP\b)/i.test(text)) return 'GBP';
+  if (/(\bSGD\b)/i.test(text)) return 'SGD';
+  if (/(\bCAD\b)/i.test(text)) return 'CAD';
+  if (/(\bAUD\b)/i.test(text)) return 'AUD';
+  if (/(\bHKD\b)/i.test(text)) return 'HKD';
+  if (/[¥]|(\bJPY\b)/i.test(text)) return 'JPY';
   return undefined;
 }
 
@@ -114,8 +138,8 @@ export function extractStocksFromGrid(
         String(c ?? '')
           .toLowerCase()
           .replace(/[\r\n\t]+/g, ' ')
-          .replace(/[._\-–—/\\()[\]₹$]/g, ' ')
-          .replace(/\b(inr|rs|nse|bse|cr|crore|lakhs?)\b/g, ' ')
+          .replace(/[._\-–—/\\()[\]₹$€£¥]/g, ' ')
+          .replace(/\b(inr|rs|usd|eur|gbp|cad|aud|sgd|jpy|hkd|nse|bse|nasdaq|nyse|lse|cr|crore|lakhs?)\b/g, ' ')
           .replace(/\s+/g, ' ')
           .trim()
       );
@@ -155,6 +179,9 @@ export function extractStocksFromGrid(
       // Must identify at least security name and at least one financial column (quantity, price, or value)
       const hasFinancialCol = qtyCol !== -1 || buyPriceCol !== -1 || curPriceCol !== -1 || invValCol !== -1 || curValCol !== -1;
       if (nameCol === -1 || !hasFinancialCol) continue;
+
+      const headerCurrency = detectCurrencyFromRowText(row.map((c) => String(c ?? '')).join(' '));
+      const isIntlBroker = Boolean(options?.brokerHint && /\b(vested|indmoney\s*us|ibkr|interactive\s*brokers|schwab|robinhood|fidelity|etrade|trading\s*212|webull)\b/i.test(options.brokerHint));
 
       let lastDataRow = r;
       // Extract rows following this header
@@ -226,9 +253,16 @@ export function extractStocksFromGrid(
         // Verify holding has valid value or positive quantity
         if (invested <= 0 && current <= 0 && (!units || units <= 0)) continue;
 
+        const rowCurrency = headerCurrency || detectCurrencyFromRowText(rowTextCombined);
+        const isIntlHolding = Boolean(
+          isIntlBroker ||
+          (rowCurrency && rowCurrency !== 'INR') ||
+          (extractedIsin && !extractedIsin.toUpperCase().startsWith('IN'))
+        );
+
         const amcStrippedName = rawName.replace(/^[A-Z0-9]+AMC\s*[-–—]\s*/i, '').trim();
         const candidateSym = rawSymbol || (extractCleanStockTicker(amcStrippedName).length <= 12 ? extractCleanStockTicker(amcStrippedName) : undefined);
-        const resolvedTicker = formatStockTicker(candidateSym);
+        const resolvedTicker = formatStockTicker(candidateSym, undefined, extractedIsin, isIntlHolding);
         const detectedSector = rawSector || detectStockSector(rawName, resolvedTicker);
         const cleanName = rawName.replace(/\s+/g, ' ').trim();
 
@@ -251,6 +285,7 @@ export function extractStocksFromGrid(
           broker: options?.brokerHint || detectBrokerFromFile(rawGrid.fileName, rawGrid) || undefined,
           isin: extractedIsin || undefined,
           ticker: resolvedTicker,
+          currency: rowCurrency,
           investedAmount: cleanCurrency(Math.max(0, invested)),
           currentValue: cleanCurrency(Math.max(0, current)),
           returns: cleanCurrency(current - invested),
@@ -467,8 +502,14 @@ export function extractStocksFromPdfItems(
       if (invested <= 0 && current <= 0 && units <= 0) continue;
 
       const cleanName = rawName.replace(/\s+/g, ' ').trim();
+      const rowCurrency = detectCurrencyFromRowText(lineText);
+      const isIntlPdf = Boolean(
+        (brokerHint && /\b(vested|indmoney\s*us|ibkr|interactive\s*brokers|schwab|robinhood|fidelity|etrade|trading\s*212|webull)\b/i.test(brokerHint)) ||
+        (rowCurrency && rowCurrency !== 'INR') ||
+        (extractedIsin && !extractedIsin.toUpperCase().startsWith('IN'))
+      );
       const amcStrippedPdfName = cleanName.replace(/^[A-Z0-9]+AMC\s*[-–—]\s*/i, '').trim();
-      const resolvedTicker = formatStockTicker(rawSymbol || (extractCleanStockTicker(amcStrippedPdfName).length <= 12 ? extractCleanStockTicker(amcStrippedPdfName) : undefined));
+      const resolvedTicker = formatStockTicker(rawSymbol || (extractCleanStockTicker(amcStrippedPdfName).length <= 12 ? extractCleanStockTicker(amcStrippedPdfName) : undefined), undefined, extractedIsin, isIntlPdf);
 
       const dedupeKey = extractedIsin ? `isin_${extractedIsin}` : `name_${cleanName.toLowerCase()}`;
       if (seenKeys.has(dedupeKey)) continue;
@@ -483,6 +524,7 @@ export function extractStocksFromPdfItems(
         broker: brokerHint || undefined,
         isin: extractedIsin || undefined,
         ticker: resolvedTicker,
+        currency: rowCurrency,
         investedAmount: cleanCurrency(Math.max(0, invested)),
         currentValue: cleanCurrency(Math.max(0, current)),
         returns: cleanCurrency(current - invested),

@@ -324,13 +324,14 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
           }
         }
       } else if (type === 'crypto') {
-        result = await fetchLiveCryptoPrice(assetName);
-        if (!result || result.price <= 0) {
-          try {
-            const serverRes = await fetchLivePriceAction({ name: assetName, assetType: type });
-            if (serverRes && serverRes.price > 0) result = serverRes;
-          } catch { }
-        }
+        try {
+          const serverRes = await fetchLivePriceAction({
+            name: assetName,
+            assetType: type,
+            ticker: currentTicker,
+          });
+          if (serverRes && serverRes.price > 0) result = serverRes;
+        } catch { }
       } else {
         try {
           const serverRes = await fetchLivePriceAction({
@@ -845,7 +846,7 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
                       setShowSuggestions(true);
                     }
                   }}
-                  placeholder="e.g. Large cap fund , Stocks"
+                  placeholder="e.g. Large cap fund, Reliance, AAPL, NVDA"
                   required
                 />
                 {isSearchingMarket && (
@@ -886,7 +887,7 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
                           onClick={() => setSearchTab('stocks')}
                           className={`px-2 py-0.5 border border-[#121212] transition-all cursor-pointer ${searchTab === 'stocks' ? 'bg-[#FFE600] text-[#121212]' : 'bg-white text-neutral-600'}`}
                         >
-                          NSE/BSE Stocks ({searchResults.stocks.length})
+                          Stocks &amp; ETFs ({searchResults.stocks.length})
                         </button>
                       )}
                     </div>
@@ -1172,7 +1173,7 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
                     />
                     <Zap size={13} style={{ color: '#05DF72' }} />
                     <span style={{ color: '#121212' }}>
-                      LIVE {assetType === 'mutual_fund' ? 'NAV' : 'CP'}: {currencySymbol}{livePrice.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: assetType === 'mutual_fund' ? 4 : 2 })}
+                      LIVE {assetType === 'mutual_fund' ? 'NAV' : 'CP'}: {currencySymbol}{livePrice.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: assetType === 'mutual_fund' ? 4 : (livePrice < 1 ? 6 : 2) })}
                     </span>
                     {livePriceSymbol && (
                       <span style={{ color: '#888', fontWeight: 600, fontSize: 10 }}>

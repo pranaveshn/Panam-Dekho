@@ -1290,24 +1290,85 @@ export async function fetchLiveStockPrice(
 }
 
 let clientLastKnownLiveUsdInrRate: number | null = null;
+let clientLastUsdInrFetchedAt = 0;
+let clientUsdFxTable: Record<string, number> | null = null;
+let clientUsdFxFetchedAt = 0;
 
-export async function fetchLiveUsdInrRate(): Promise<number> {
-  // 1. Primary: Yahoo Finance live forex spot USDINR=X
+async function getClientUsdFxTable(): Promise<Record<string, number> | null> {
+  const now = Date.now();
+  if (clientUsdFxTable && now - clientUsdFxFetchedAt < 10 * 60 * 1000) {
+    return clientUsdFxTable;
+  }
   try {
-    const res = await fetch('https://query1.finance.yahoo.com/v8/finance/chart/USDINR=X', {
-      signal: AbortSignal.timeout(3500),
-    });
+    const res = await fetch('https://open.er-api.com/v6/latest/USD', { signal: AbortSignal.timeout(3500) });
     if (res.ok) {
       const data: any = await res.json();
-      const rate = data?.chart?.result?.[0]?.meta?.regularMarketPrice;
-      if (typeof rate === 'number' && rate > 0) {
-        clientLastKnownLiveUsdInrRate = rate;
-        return rate;
+      if (data?.rates && typeof data.rates.INR === 'number' && data.rates.INR > 0) {
+        clientUsdFxTable = data.rates;
+        clientUsdFxFetchedAt = now;
+        clientLastKnownLiveUsdInrRate = data.rates.INR;
+        clientLastUsdInrFetchedAt = now;
+        return data.rates;
       }
     }
   } catch {}
+  try {
+    const res = await fetch('https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json', { signal: AbortSignal.timeout(3500) });
+    if (res.ok) {
+      const data: any = await res.json();
+      if (data?.usd && typeof data.usd.inr === 'number' && data.usd.inr > 0) {
+        const upperRates: Record<string, number> = {};
+        for (const [k, v] of Object.entries(data.usd)) {
+          if (typeof v === 'number' && v > 0) upperRates[k.toUpperCase()] = v;
+        }
+        clientUsdFxTable = upperRates;
+        clientUsdFxFetchedAt = now;
+        clientLastKnownLiveUsdInrRate = upperRates.INR;
+        clientLastUsdInrFetchedAt = now;
+        return upperRates;
+      }
+    }
+  } catch {}
+  return clientUsdFxTable;
+}
 
-  // 2. Secondary: Open Exchange Rates public live feed
+export async function fetchLiveFxRateToInr(currency: string): Promise<number> {
+  if (!currency) return 1;
+  const raw = currency.trim();
+  if (raw === 'INR') return 1;
+
+  let divisor = 1;
+  let norm = raw.toUpperCase();
+  if (raw === 'GBp' || raw === 'GBX') {
+    norm = 'GBP';
+    divisor = 100;
+  } else if (raw === 'ILA') {
+    norm = 'ILS';
+    divisor = 100;
+  } else if (raw === 'ZAc') {
+    norm = 'ZAR';
+    divisor = 100;
+  }
+
+  if (norm === 'USD') {
+    return (await fetchLiveUsdInrRate()) / divisor;
+  }
+
+  const table = await getClientUsdFxTable();
+  if (table && typeof table.INR === 'number' && typeof table[norm] === 'number' && table[norm] > 0) {
+    return (table.INR / table[norm]) / divisor;
+  }
+
+  return 1;
+}
+
+export async function fetchLiveUsdInrRate(): Promise<number> {
+  const now = Date.now();
+  if (clientLastKnownLiveUsdInrRate !== null && now - clientLastUsdInrFetchedAt < 10 * 60 * 1000) {
+    return clientLastKnownLiveUsdInrRate;
+  }
+
+  // 1. Primary (CORS-enabled): Open Exchange Rates public live feed
   try {
     const res = await fetch('https://open.er-api.com/v6/latest/USD', {
       signal: AbortSignal.timeout(3500),
@@ -1317,23 +1378,36 @@ export async function fetchLiveUsdInrRate(): Promise<number> {
       const rate = data?.rates?.INR;
       if (typeof rate === 'number' && rate > 0) {
         clientLastKnownLiveUsdInrRate = rate;
+        clientLastUsdInrFetchedAt = now;
         return rate;
       }
     }
   } catch {}
 
-  // 3. Tertiary: Frankfurter European Central Bank live reference exchange rate
+  // 2. Secondary (CORS-enabled CDN): Fawazahmed0 Currency API
   try {
-    const res = await fetch('https://api.frankfurter.app/latest?from=USD&to=INR', {
+    const res = await fetch('https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json', {
       signal: AbortSignal.timeout(3500),
     });
     if (res.ok) {
       const data: any = await res.json();
-      const rate = data?.rates?.INR;
+      const rate = data?.usd?.inr;
       if (typeof rate === 'number' && rate > 0) {
         clientLastKnownLiveUsdInrRate = rate;
+        clientLastUsdInrFetchedAt = now;
         return rate;
       }
+    }
+  } catch {}
+
+  // 3. Tertiary: Yahoo Finance live forex spot USDINR=X (via proxy-aware fetchYahooChart)
+  try {
+    const data = await fetchYahooChart('USDINR=X');
+    const rate = data?.chart?.result?.[0]?.meta?.regularMarketPrice;
+    if (typeof rate === 'number' && rate > 0) {
+      clientLastKnownLiveUsdInrRate = rate;
+      clientLastUsdInrFetchedAt = now;
+      return rate;
     }
   } catch {}
 
@@ -1343,7 +1417,14 @@ export async function fetchLiveUsdInrRate(): Promise<number> {
   }
 
   // 5. Offline initial fallback
-  return 95.8;
+  return 93.0;
+}
+
+function roundInrCryptoPrice(val: number): number {
+  if (!Number.isFinite(val) || val <= 0) return 0;
+  if (val >= 1) return Math.round(val * 100) / 100;
+  if (val >= 0.0001) return Math.round(val * 1e6) / 1e6;
+  return Math.round(val * 1e8) / 1e8;
 }
 
 // ──────────────────────────────────────────
@@ -1457,8 +1538,16 @@ export async function fetchLiveCryptoPrice(
   // 1. Direct typo check
   const typoResolved = COMMON_CRYPTO_TYPOS[raw] || raw;
 
-  // 2. Word-boundary cleaning (does NOT destroy words like 'bitcoin', 'dogecoin', 'litecoin')
-  const clean = typoResolved
+  // 2. Extract parenthetical ticker e.g. "Bitcoin (BTC)" -> "btc", strip pair/exchange suffixes
+  const parenMatch = typoResolved.match(/\(([a-z0-9]{2,12})\)/i);
+  const withoutParens = typoResolved.replace(/\([^)]*\)/g, ' ');
+  const strippedPair = withoutParens
+    .replace(/[-/](inr|usdt|usdc|usd|busd)\b/gi, '')
+    .replace(/(usdt|usdc|busd)$/i, (m, _p, offset, str) => (offset >= 2 && str.length > m.length + 1 ? '' : m))
+    .replace(/\s+[-–—:]\s+(spot|coindcx|wazirx|binance|coinbase|coinswitch|mudrex|zebpay|kraken|okx).*$/i, '');
+
+  // Word-boundary cleaning (does NOT destroy words like 'bitcoin', 'dogecoin', 'litecoin')
+  const clean = strippedPair
     .replace(/\b(coin|token|crypto|cryptocurrency|currency)\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -1469,11 +1558,13 @@ export async function fetchLiveCryptoPrice(
 
   const addCandidate = (sym?: string | null) => {
     if (!sym) return;
-    const upper = sym.trim().toUpperCase();
+    const upper = sym.trim().toUpperCase().replace(/[-/](INR|USDT|USDC|USD)$/i, '');
     if (upper.length >= 2 && upper.length <= 14 && !candidates.includes(upper)) {
       candidates.push(upper);
     }
   };
+
+  if (parenMatch?.[1]) addCandidate(parenMatch[1]);
 
   if (/^[a-z0-9]{2,14}$/i.test(clean)) {
     addCandidate(clean);
@@ -1542,6 +1633,24 @@ export async function fetchLiveCryptoPrice(
   const targets = candidates.length > 0 ? candidates.slice(0, 3) : (targetSymbol ? [targetSymbol] : [clean.toUpperCase()]);
 
   for (const sym of targets) {
+    // ── Tier 0: Coinbase Spot API (CORS-friendly, zero-key, USD -> live INR) ──
+    if (sym !== 'USDT' && sym !== 'USDC') {
+      try {
+        const cbRes = await fetch(`https://api.coinbase.com/v2/prices/${encodeURIComponent(sym)}-USD/spot`, {
+          signal: AbortSignal.timeout(3000),
+        });
+        if (cbRes.ok) {
+          const cbJson: any = await cbRes.json();
+          const usdPrice = parseFloat(cbJson?.data?.amount);
+          if (!isNaN(usdPrice) && usdPrice > 0) {
+            const usdInr = await fetchLiveUsdInrRate();
+            const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
+            if (inrPrice > 0) return { price: inrPrice, symbol: `${sym}-USD` };
+          }
+        }
+      } catch {}
+    }
+
     // ── Tier 1: Yahoo Finance Direct -INR Crypto Pair ──
     try {
       const yData = await fetchYahooChart(`${sym}-INR`);
@@ -1561,26 +1670,19 @@ export async function fetchLiveCryptoPrice(
 
     // ── Tier 2: Binance Global Spot API (24hr Ticker) ──
     try {
-      let bRes: Response | null = null;
-      try {
-        bRes = await fetch(`https://api.binance.com/api/v3/ticker/24hr?symbol=${sym}USDT`, {
-          signal: AbortSignal.timeout(3000),
-        });
-      } catch {
-        bRes = await fetch(`https://data-api.binance.vision/api/v3/ticker/24hr?symbol=${sym}USDT`, {
-          signal: AbortSignal.timeout(3000),
-        });
-      }
+      const bRes = await fetch(`https://data-api.binance.vision/api/v3/ticker/24hr?symbol=${sym}USDT`, {
+        signal: AbortSignal.timeout(3000),
+      });
 
       if (bRes && bRes.ok) {
         const bData: any = await bRes.json();
         const usdPrice = parseFloat(bData.lastPrice);
         if (!isNaN(usdPrice) && usdPrice > 0) {
           const usdInr = await fetchLiveUsdInrRate();
-          const inrPrice = Math.round(usdPrice * usdInr * 100) / 100;
+          const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
           const changePct = parseFloat(bData.priceChangePercent || '0');
-          const prevClose = changePct !== 0 ? inrPrice / (1 + changePct / 100) : undefined;
-          return { price: inrPrice, prevClose, symbol: `${sym}USDT` };
+          const prevClose = changePct !== 0 ? roundInrCryptoPrice(inrPrice / (1 + changePct / 100)) : undefined;
+          if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: `${sym}USDT` };
         }
       }
     } catch {}
@@ -1614,9 +1716,9 @@ export async function fetchLiveCryptoPrice(
           const usdPrice = best.d[0];
           const changePct = best.d[1] || 0;
           const usdInr = await fetchLiveUsdInrRate();
-          const inrPrice = Math.round(usdPrice * usdInr * 100) / 100;
-          const prevClose = changePct !== 0 ? inrPrice / (1 + changePct / 100) : undefined;
-          return { price: inrPrice, prevClose, symbol: best.s };
+          const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
+          const prevClose = changePct !== 0 ? roundInrCryptoPrice(inrPrice / (1 + changePct / 100)) : undefined;
+          if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: best.s };
         }
       }
     } catch {}
@@ -1666,9 +1768,9 @@ export async function fetchLiveCryptoPrice(
       const parsed = meta ? parseYahooQuoteMeta(meta) : null;
       if (parsed && parsed.price > 0) {
         const usdInr = await fetchLiveUsdInrRate();
-        const price = Math.round(parsed.price * usdInr * 100) / 100;
-        const prevClose = parsed.prevClose ? Math.round(parsed.prevClose * usdInr * 100) / 100 : undefined;
-        return { price, prevClose, symbol: `${sym}-USD` };
+        const price = roundInrCryptoPrice(parsed.price * usdInr);
+        const prevClose = parsed.prevClose ? roundInrCryptoPrice(parsed.prevClose * usdInr) : undefined;
+        if (price > 0) return { price, prevClose, symbol: `${sym}-USD` };
       }
     } catch {}
   }

@@ -20,6 +20,7 @@ import {
   fetchAmfiNav,
   fetchLiveStockPrice,
   fetchLiveCryptoPrice,
+  fetchLiveFxRateToInr,
 } from '../../utils/liveMarketService';
 import { AssetType, ImportBatch } from '../../types';
 import { useQuery, useMutation, useAction } from 'convex/react';
@@ -231,6 +232,9 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
   const [isParsing, setIsParsing] = useState(false);
   const [rawGrid, setRawGrid] = useState<RawFileContent | null>(null);
   const [parsedHoldings, setParsedHoldings] = useState<ParsedHolding[]>([]);
+  const [statementCurrency, setStatementCurrency] = useState<string>('INR');
+  const [statementFxRate, setStatementFxRate] = useState<number>(1);
+  const nativeHoldingsRef = useRef<ParsedHolding[]>([]);
   const [pastedText, setPastedText] = useState('');
   const [error, setError] = useState<string>('');
   const [isImporting, setIsImporting] = useState(false);
@@ -742,6 +746,34 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
     }
   };
 
+  const applyStatementCurrency = async (holdingsList: ParsedHolding[], targetCurrency: string) => {
+    const rate = targetCurrency === 'INR' ? 1 : await fetchLiveFxRateToInr(targetCurrency);
+    setStatementCurrency(targetCurrency);
+    setStatementFxRate(rate);
+    if (rate === 1) return holdingsList;
+    return holdingsList.map((h) => {
+      const investedAmount = cleanCurrency(h.investedAmount * rate);
+      const currentValue = cleanCurrency(h.currentValue * rate);
+      return {
+        ...h,
+        investedAmount,
+        currentValue,
+        returns: cleanCurrency(currentValue - investedAmount),
+        buyPrice: h.buyPrice ? cleanNavPrice(h.buyPrice * rate, h.assetType === 'mutual_fund') : undefined,
+        currentPrice: h.currentPrice ? cleanNavPrice(h.currentPrice * rate, h.assetType === 'mutual_fund') : undefined,
+        statementPrice: h.statementPrice ? cleanNavPrice(h.statementPrice * rate, h.assetType === 'mutual_fund') : undefined,
+        statementValue: h.statementValue ? cleanCurrency(h.statementValue * rate) : undefined,
+      };
+    });
+  };
+
+  const handleStatementCurrencyChange = async (newCurrency: string) => {
+    const base = nativeHoldingsRef.current.length > 0 ? nativeHoldingsRef.current : parsedHoldings;
+    const converted = await applyStatementCurrency(base, newCurrency);
+    setParsedHoldings(converted);
+    enrichHoldingsWithLivePrices(converted, true);
+  };
+
   const processFile = async (file: File) => {
     try {
       setIsParsing(true);
@@ -779,9 +811,12 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
           ...h,
           broker: h.broker || autoDetected || undefined,
         }));
-        setParsedHoldings(taggedHoldings);
+        nativeHoldingsRef.current = taggedHoldings;
+        const autoCurrency = taggedHoldings.find((h) => h.currency && h.currency !== 'INR')?.currency || 'INR';
+        const finalHoldings = await applyStatementCurrency(taggedHoldings, autoCurrency);
+        setParsedHoldings(finalHoldings);
         setIsParsing(false);
-        enrichHoldingsWithLivePrices(taggedHoldings, true);
+        enrichHoldingsWithLivePrices(finalHoldings, true);
       } else {
         setIsParsing(false);
         if (result.rawGrid && result.rawGrid.sheets.length > 0 && result.rawGrid.sheets[0].rows.length > 0) {
@@ -943,7 +978,7 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
     }
   };
 
-  const handleParsePasted = () => {
+  const handleParsePasted = async () => {
     if (!pastedText.trim()) {
       setError('Please paste your table rows or CSV text.');
       return;
@@ -969,9 +1004,12 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
         broker: h.broker || autoDetected || undefined,
       }));
 
-      setParsedHoldings(taggedHoldings);
+      nativeHoldingsRef.current = taggedHoldings;
+      const autoCurrency = taggedHoldings.find((h) => h.currency && h.currency !== 'INR')?.currency || 'INR';
+      const finalHoldings = await applyStatementCurrency(taggedHoldings, autoCurrency);
+      setParsedHoldings(finalHoldings);
       setError('');
-      enrichHoldingsWithLivePrices(taggedHoldings);
+      enrichHoldingsWithLivePrices(finalHoldings);
     } catch (err: any) {
       setError(err?.message || 'Failed to parse pasted text.');
     }
@@ -1698,6 +1736,24 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
                     {showManualMapping ? 'Hide Columns' : 'Column Mapping'}
                   </button>
                 )}
+                <div className="flex items-center gap-1 border-l border-neutral-300 pl-2">
+                  <span className="text-[10px] font-black uppercase text-neutral-500">Stmt CCY:</span>
+                  <select
+                    value={statementCurrency}
+                    onChange={(e) => handleStatementCurrencyChange(e.target.value)}
+                    className="text-[10px] font-black uppercase bg-white border border-[#121212] px-1.5 py-0.5 cursor-pointer"
+                    title="Statement currency (auto-converted to INR using live FX rates)"
+                  >
+                    {['INR', 'USD', 'EUR', 'GBP', 'SGD', 'CAD', 'AUD', 'HKD', 'JPY', 'AED'].map((ccy) => (
+                      <option key={ccy} value={ccy}>{ccy}</option>
+                    ))}
+                  </select>
+                  {statementCurrency !== 'INR' && (
+                    <span className="text-[10px] font-mono font-bold text-[#0B6B38]">
+                      (1 {statementCurrency} = ₹{statementFxRate.toFixed(2)})
+                    </span>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 sm:gap-3 text-xs font-mono w-full sm:w-auto">

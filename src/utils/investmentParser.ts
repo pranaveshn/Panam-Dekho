@@ -65,6 +65,7 @@ export interface ParsedHolding {
   schemeCode?: number;
   bseCode?: string;
   ticker?: string;
+  currency?: string;
   xirr?: string;
   selected: boolean;
   isValid: boolean;

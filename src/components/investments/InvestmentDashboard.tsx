@@ -256,14 +256,25 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
       if (investments.length === 0) return;
 
       const hasCrypto = investments.some((i) => i.assetType === 'crypto' && (i.investedAmount > 0 || (i.units && i.units > 0)));
+      const hasIntlStocks = investments.some(
+        (i) =>
+          i.assetType === 'stocks' &&
+          Boolean(i.ticker) &&
+          !i.ticker!.toUpperCase().endsWith('.NS') &&
+          !i.ticker!.toUpperCase().endsWith('.BO') &&
+          (i.investedAmount > 0 || (i.units && i.units > 0))
+      );
       const hasStocks = investments.some((i) => (i.assetType === 'stocks' || (i.assetType === 'gold' && !/fund/i.test(i.name))) && (i.investedAmount > 0 || (i.units && i.units > 0)));
 
-      if (hasCrypto && (!hasStocks || !mktOpen)) {
-        // Outside market hours or no stocks: only tick crypto 24/7
-        syncLiveMarketPricesAction({ assetTypes: ['crypto'], force: false }).catch(() => {});
-      } else if (mktOpen && (hasStocks || hasCrypto)) {
-        // Market is open: tick stocks, ETFs, gold, and crypto live
+      if (mktOpen && (hasStocks || hasCrypto)) {
+        // Indian market is open: tick stocks, ETFs, gold, and crypto live
         syncLiveMarketPricesAction({ assetTypes: hasCrypto ? ['stocks', 'crypto', 'gold'] : ['stocks', 'gold'], force: false }).catch(() => {});
+      } else if (hasIntlStocks || hasCrypto) {
+        // Outside Indian hours: tick international stocks (24h global sessions) and crypto 24/7
+        const types: string[] = [];
+        if (hasIntlStocks) types.push('stocks');
+        if (hasCrypto) types.push('crypto');
+        syncLiveMarketPricesAction({ assetTypes: types, force: false }).catch(() => {});
       }
     }, 45000);
 

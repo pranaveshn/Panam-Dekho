@@ -155,10 +155,15 @@ export function normalizeSecurityName(raw: string): string {
  */
 export function extractValidIsin(text?: string): string | undefined {
   if (!text) return undefined;
-  const match = text.match(INDIAN_ISIN_REGEX);
-  if (match) {
-    const isin = match[1].toUpperCase();
+  const indianMatch = text.match(INDIAN_ISIN_REGEX);
+  if (indianMatch) {
+    const isin = indianMatch[1].toUpperCase();
     if (isin.length === 12) return isin;
+  }
+  // ISO 6166 International ISIN (2-letter country code + 9 alphanumeric with at least one digit + 1 check digit)
+  const intlMatch = text.match(/\b([A-Z]{2}(?=[A-Z0-9]*\d)[A-Z0-9]{9}\d)\b/);
+  if (intlMatch) {
+    return intlMatch[1].toUpperCase();
   }
   return undefined;
 }
