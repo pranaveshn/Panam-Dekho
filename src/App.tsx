@@ -6,6 +6,7 @@ import {
   Transaction,
   Budget,
   Category,
+  CategoriesByType,
   FinancialStats,
   SpendingAnalytics,
   UserProfile,
@@ -26,6 +27,7 @@ import { NoInternetScreen } from './components/ui/NoInternetScreen';
 import { ToastProvider } from './components/ui/ToastProvider';
 import { toast } from 'sonner';
 import { formatUserError } from './utils/errorUtils';
+import { resolveCategoriesByType } from './utils/categoryHelpers';
 
 // Layout & Components
 import { Header } from './components/layout/Header';
@@ -49,19 +51,23 @@ import { OverviewPage } from './pages/OverviewPage';
 import { ExpensesHubPage, ExpenseSubTab } from './pages/ExpensesHubPage';
 import { SettingsPage } from './pages/SettingsPage';
 
-// Default categories
-const DEFAULT_CATEGORIES: Category[] = [
-  { name: 'Food & Dining', type: 'expense', color: '#FFE600', icon: 'Utensils' },
-  { name: 'Shopping & Retail', type: 'expense', color: '#FF4D8D', icon: 'ShoppingBag' },
-  { name: 'Transport & Fuel', type: 'expense', color: '#00F0FF', icon: 'Car' },
-  { name: 'Housing & Utilities', type: 'expense', color: '#9B51E0', icon: 'Home' },
-  { name: 'Bills & Subscriptions', type: 'expense', color: '#FF8800', icon: 'Receipt' },
-  { name: 'Health & Fitness', type: 'expense', color: '#05DF72', icon: 'HeartPulse' },
-  { name: 'Entertainment', type: 'expense', color: '#FF4343', icon: 'Film' },
-  { name: 'Salary & Wages', type: 'income', color: '#05DF72', icon: 'Briefcase' },
-  { name: 'Freelance & Projects', type: 'income', color: '#2EE59D', icon: 'Laptop' },
-  { name: 'Investments & Dividends', type: 'income', color: '#00F0FF', icon: 'TrendingUp' },
-];
+// Default categories partitioned by type
+const DEFAULT_CATEGORIES_BY_TYPE: CategoriesByType = {
+  expense: [
+    { name: 'Food & Dining', type: 'expense', color: '#FFE600', icon: 'Utensils' },
+    { name: 'Shopping & Retail', type: 'expense', color: '#FF4D8D', icon: 'ShoppingBag' },
+    { name: 'Transport & Fuel', type: 'expense', color: '#00F0FF', icon: 'Car' },
+    { name: 'Housing & Utilities', type: 'expense', color: '#9B51E0', icon: 'Home' },
+    { name: 'Bills & Subscriptions', type: 'expense', color: '#FF8800', icon: 'Receipt' },
+    { name: 'Health & Fitness', type: 'expense', color: '#05DF72', icon: 'HeartPulse' },
+    { name: 'Entertainment', type: 'expense', color: '#FF4343', icon: 'Film' },
+  ],
+  income: [
+    { name: 'Salary & Wages', type: 'income', color: '#05DF72', icon: 'Briefcase' },
+    { name: 'Freelance & Projects', type: 'income', color: '#2EE59D', icon: 'Laptop' },
+    { name: 'Investments & Dividends', type: 'income', color: '#00F0FF', icon: 'TrendingUp' },
+  ],
+};
 
 export function AppContent() {
   const { isAuthenticated, isLoading: isAuthLoading } = useConvexAuth();
@@ -128,7 +134,7 @@ export function AppContent() {
   };
   const cloudWalletsData = useQuery(api.wallets.list, undefined);
   const cloudBudgets = useQuery(api.budgets.listWithProgress, undefined) ?? [];
-  const cloudCategories = useQuery(api.categories.listWithStats, undefined) ?? [];
+  const cloudCategories = useQuery(api.categories.listWithStats, undefined);
   const cloudAnalytics = useQuery(api.insights.getSpendingAnalytics, undefined) ?? {
     categoryBreakdown: [], monthlyTrends: [], dailyAverageExpense: 0,
     highestExpenseCategory: null, totalExpensesThisMonth: 0, totalIncomeThisMonth: 0,
@@ -246,7 +252,10 @@ export function AppContent() {
         incomeSoFar: 0,
       };
 
-  const categories: Category[] = cloudCategories ?? DEFAULT_CATEGORIES;
+  const categoriesByType: CategoriesByType = Array.isArray(cloudCategories)
+    ? resolveCategoriesByType(cloudCategories)
+    : (cloudCategories ?? DEFAULT_CATEGORIES_BY_TYPE);
+  const categories: Category[] = [...categoriesByType.expense, ...categoriesByType.income];
   const investments: Investment[] = cloudInvestments ?? [];
   const portfolioSummary: PortfolioSummary | null = cloudPortfolioSummary ?? null;
   const user: UserProfile | null = cloudUser ?? null;
@@ -726,6 +735,7 @@ export function AppContent() {
               onSelectSubTab={setExpenseSubTab}
               transactions={transactions}
               categories={categories}
+              categoriesByType={categoriesByType}
               user={user}
               onOpenAddTransactionModal={() => handleOpenTransactionModal('expense')}
               onEditTransaction={(tx) => { setEditingTransaction(tx); setIsTransactionModalOpen(true); }}
@@ -782,7 +792,7 @@ export function AppContent() {
         onClose={() => { setIsTransactionModalOpen(false); setEditingTransaction(null); }}
         onSubmit={handleSaveTransaction} initialData={editingTransaction}
         defaultType={transactionDefaultType}
-        categories={categories} wallets={wallets} currencySymbol={currencySymbol}
+        categories={categories} categoriesByType={categoriesByType} wallets={wallets} currencySymbol={currencySymbol}
         onCreateCategory={handleCreateCategory}
       />
 
@@ -790,7 +800,7 @@ export function AppContent() {
         isOpen={isBudgetModalOpen}
         onClose={() => { setIsBudgetModalOpen(false); setEditingBudget(null); }}
         onSubmit={handleSaveBudget} initialData={editingBudget}
-        categories={categories} wallets={wallets} currencySymbol={currencySymbol}
+        categories={categories} categoriesByType={categoriesByType} wallets={wallets} currencySymbol={currencySymbol}
         onCreateCategory={handleCreateCategory}
       />
 

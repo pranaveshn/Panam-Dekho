@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
-import { Category } from '../types';
+import { Category, CategoriesByType } from '../types';
+import { resolveCategoriesByType } from '../utils/categoryHelpers';
 import { CategoryCard } from '../components/categories/CategoryCard';
 import { CategoryFormModal } from '../components/categories/CategoryFormModal';
 import { NeoButton } from '../components/ui/NeoButton';
@@ -9,6 +10,7 @@ import { clsx } from 'clsx';
 
 interface CategoriesPageProps {
   categories: Category[];
+  categoriesByType?: CategoriesByType;
   onCreateCategory: (data: {
     name: string;
     type: 'income' | 'expense';
@@ -28,6 +30,7 @@ interface CategoriesPageProps {
 
 export const CategoriesPage: React.FC<CategoriesPageProps> = ({
   categories = [],
+  categoriesByType,
   onCreateCategory,
   onUpdateCategory,
   onDeleteCategory,
@@ -43,27 +46,29 @@ export const CategoriesPage: React.FC<CategoriesPageProps> = ({
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  const expenseCount = useMemo(
-    () => safeCategories.filter((c) => c && c.type === 'expense').length,
-    [safeCategories]
+  const { income: incomeCategories, expense: expenseCategories } = useMemo(
+    () => resolveCategoriesByType(safeCategories, categoriesByType),
+    [safeCategories, categoriesByType]
   );
-  const incomeCount = useMemo(
-    () => safeCategories.filter((c) => c && c.type === 'income').length,
-    [safeCategories]
-  );
+
+  const expenseCount = expenseCategories.length;
+  const incomeCount = incomeCategories.length;
   const customCount = useMemo(
-    () => safeCategories.filter((c) => c && c.isCustom).length,
-    [safeCategories]
+    () => [...expenseCategories, ...incomeCategories].filter((c) => c && c.isCustom).length,
+    [expenseCategories, incomeCategories]
   );
 
   const filteredCategories = useMemo(() => {
-    return safeCategories.filter((c) => {
-      if (!c) return false;
-      const matchesType = filterType === 'all' || c.type === filterType;
-      const matchesSearch = c.name.toLowerCase().includes(searchTerm.toLowerCase());
-      return matchesType && matchesSearch;
-    });
-  }, [categories, filterType, searchTerm]);
+    const source =
+      filterType === 'expense'
+        ? expenseCategories
+        : filterType === 'income'
+        ? incomeCategories
+        : [...expenseCategories, ...incomeCategories];
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return source;
+    return source.filter((c) => c.name.toLowerCase().includes(q));
+  }, [expenseCategories, incomeCategories, filterType, searchTerm]);
 
   const handleOpenAdd = () => {
     setEditingCategory(null);

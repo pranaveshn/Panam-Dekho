@@ -54,9 +54,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
 
       {/* Top Banner / Ticker */}
       <div className="w-full bg-[#121212] text-white py-2 px-4 border-2 border-[#121212] shadow-neo-sm overflow-hidden flex items-center justify-between z-10">
-        <div className="flex items-center gap-2 text-xs font-mono font-bold tracking-widest text-[#FFE600] uppercase">
-          <Zap size={14} className="fill-[#FFE600]" />
-          <span>PanamDekho · SEE YOUR MONEY · CONTROL YOUR SPENDING</span>
+        <div className="flex items-center gap-2 text-[10px] sm:text-xs font-mono font-bold tracking-wider sm:tracking-widest text-[#FFE600] uppercase min-w-0">
+          <Zap size={14} className="fill-[#FFE600] shrink-0" />
+          <span className="truncate">PanamDekho · SEE YOUR MONEY · CONTROL YOUR SPENDING</span>
         </div>
         <span className="hidden sm:inline-block text-[11px] font-mono text-neutral-400 uppercase">
           PRIVATE & ENCRYPTED
@@ -67,10 +67,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
       <div className="my-auto py-8 flex flex-col lg:flex-row items-center justify-center gap-10 max-w-6xl mx-auto w-full z-10">
 
         {/* Left Hero Pitch */}
-        <div className="flex flex-col gap-6 max-w-lg">
+        <div className="flex flex-col gap-5 sm:gap-6 w-full max-w-lg min-w-0">
           <BrandLogo size="lg" />
 
-          <h1 className="text-3xl sm:text-5xl font-black uppercase tracking-tight text-[#121212] leading-[1.1]">
+          <h1 className="text-2xl min-[380px]:text-3xl sm:text-5xl font-black uppercase tracking-tight text-[#121212] leading-[1.1]">
             SEE YOUR <span className="bg-[#FFE600] px-2 border-2 border-[#121212] shadow-neo-sm">MONEY.</span><br />
             CONTROL YOUR <span className="bg-[#05DF72] px-2 border-2 border-[#121212] shadow-neo-sm">SPENDING.</span>
           </h1>

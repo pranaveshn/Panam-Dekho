@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { NeoModal } from '../ui/NeoModal';
 import { NeoButton } from '../ui/NeoButton';
 import { NeoInput } from '../ui/NeoInput';
-import { Budget, Category, RecurrenceType, Wallet } from '../../types';
+import { Budget, Category, CategoriesByType, RecurrenceType, Wallet } from '../../types';
+import { resolveCategoriesByType } from '../../utils/categoryHelpers';
 import { CalendarSync, Tag, AlertTriangle, ShieldAlert, Coins, Sparkles, RefreshCw, Layers, Plus, Percent } from 'lucide-react';
 import { CategoryFormModal } from '../categories/CategoryFormModal';
 import { formatUserError } from '../../utils/errorUtils';
@@ -27,6 +28,7 @@ interface BudgetModalProps {
   }) => Promise<void>;
   initialData?: Budget | null;
   categories: Category[];
+  categoriesByType?: CategoriesByType;
   wallets?: Wallet[];
   currencySymbol?: string;
   onCreateCategory?: (data: {
@@ -43,6 +45,7 @@ export const BudgetModal: React.FC<BudgetModalProps> = ({
   onSubmit,
   initialData,
   categories,
+  categoriesByType,
   wallets = [],
   currencySymbol = '₹',
   onCreateCategory,
@@ -65,7 +68,7 @@ export const BudgetModal: React.FC<BudgetModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
 
-  const expenseCategories = categories.filter((c) => c.type === 'expense');
+  const expenseCategories = resolveCategoriesByType(categories, categoriesByType).expense;
 
   useEffect(() => {
     if (initialData) {

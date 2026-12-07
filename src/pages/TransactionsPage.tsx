@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Transaction, Category, UserProfile } from '../types';
+import { Transaction, Category, CategoriesByType, UserProfile } from '../types';
 import { TransactionTable } from '../components/transactions/TransactionTable';
 import { StatementModal } from '../components/transactions/StatementModal';
 import { NeoButton } from '../components/ui/NeoButton';
@@ -8,6 +8,7 @@ import { Plus, ReceiptText, ArrowLeftRight } from 'lucide-react';
 interface TransactionsPageProps {
   transactions: Transaction[];
   categories: Category[];
+  categoriesByType?: CategoriesByType;
   user: UserProfile | null;
   onOpenAddModal: () => void;
   onEdit: (tx: Transaction) => void;
@@ -18,6 +19,7 @@ interface TransactionsPageProps {
 export const TransactionsPage: React.FC<TransactionsPageProps> = ({
   transactions,
   categories,
+  categoriesByType,
   user,
   onOpenAddModal,
   onEdit,
@@ -72,6 +74,7 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
       <TransactionTable
         transactions={transactions}
         categories={categories}
+        categoriesByType={categoriesByType}
         onEdit={onEdit}
         onDelete={onDelete}
         onOpenStatement={() => setIsStatementModalOpen(true)}

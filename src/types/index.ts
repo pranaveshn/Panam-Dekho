@@ -162,6 +162,11 @@ export interface Category {
   totalAmount?: number;
 }
 
+export interface CategoriesByType {
+  income: Category[];
+  expense: Category[];
+}
+
 export interface UserProfile {
   _id: string;
   name?: string;

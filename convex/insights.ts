@@ -37,7 +37,10 @@ export const getSpendingAnalytics = query({
     const categoryColorMap = new Map<string, string>();
     userCategories.forEach((c: any) => {
       if (c && c.name && c.color) {
-        categoryColorMap.set(String(c.name), String(c.color));
+        categoryColorMap.set(
+          `${String(c.type)}:${String(c.name).trim().toLowerCase()}`,
+          String(c.color)
+        );
       }
     });
 
@@ -49,7 +52,9 @@ export const getSpendingAnalytics = query({
             categoryTotals[tx.category] = {
               total: 0,
               count: 0,
-              color: categoryColorMap.get(tx.category) || "#FFE600",
+              color:
+                categoryColorMap.get(`expense:${tx.category.trim().toLowerCase()}`) ||
+                "#FFE600",
             };
           }
           categoryTotals[tx.category].total += tx.amount;

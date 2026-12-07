@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Transaction, Category, TransactionType } from '../../types';
+import { Transaction, Category, CategoriesByType, TransactionType } from '../../types';
+import { resolveCategoriesByType } from '../../utils/categoryHelpers';
 import { NeoButton } from '../ui/NeoButton';
 import { NeoBadge } from '../ui/NeoBadge';
 import { usePrivacy } from '../../context/PrivacyContext';
@@ -18,6 +19,7 @@ import {
 interface TransactionTableProps {
   transactions: Transaction[];
   categories: Category[];
+  categoriesByType?: CategoriesByType;
   onEdit: (tx: Transaction) => void;
   onDelete: (id: string) => void;
   onOpenStatement?: () => void;
@@ -27,6 +29,7 @@ interface TransactionTableProps {
 export const TransactionTable: React.FC<TransactionTableProps> = ({
   transactions,
   categories,
+  categoriesByType,
   onEdit,
   onDelete,
   onOpenStatement,
@@ -38,30 +41,68 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest' | 'highest' | 'lowest'>('newest');
 
-  // Map category colors
-  const categoryColorMap = new Map(categories.map((c) => [c.name, c.color]));
+  const { income: incomeCategories, expense: expenseCategories } = resolveCategoriesByType(
+    categories,
+    categoriesByType
+  );
 
-  // Categories matching the selected type filter
-  const visibleCategories =
-    typeFilter === 'all'
-      ? categories
-      : categories.filter((c) => c.type === typeFilter);
+  // Separate color maps for income and expense so same-named categories never collide
+  const incomeColorMap = new Map(
+    incomeCategories.map((c) => [c.name.trim().toLowerCase(), c.color])
+  );
+  const expenseColorMap = new Map(
+    expenseCategories.map((c) => [c.name.trim().toLowerCase(), c.color])
+  );
+
+  const getCategoryColor = (tx: Transaction) => {
+    const norm = tx.category.trim().toLowerCase();
+    if (tx.type === 'income') return incomeColorMap.get(norm) || '#FFE600';
+    return expenseColorMap.get(norm) || incomeColorMap.get(norm) || '#FFE600';
+  };
 
   const handleTypeFilterChange = (nextType: 'all' | TransactionType) => {
     setTypeFilter(nextType);
-    if (
-      nextType !== 'all' &&
-      categoryFilter !== 'all' &&
-      !categories.some((c) => c.name === categoryFilter && c.type === nextType)
-    ) {
-      setCategoryFilter('all');
+    if (categoryFilter === 'all') return;
+
+    const sepIdx = categoryFilter.indexOf('::');
+    const selectedType = sepIdx !== -1 ? categoryFilter.slice(0, sepIdx) : null;
+    const selectedName = sepIdx !== -1 ? categoryFilter.slice(sepIdx + 2) : categoryFilter;
+    const normSelected = selectedName.trim().toLowerCase();
+
+    if (nextType === 'all') {
+      if (!selectedType && typeFilter !== 'all') {
+        setCategoryFilter(`${typeFilter}::${selectedName}`);
+      }
+      return;
     }
+
+    if (selectedType && selectedType !== nextType) {
+      setCategoryFilter('all');
+      return;
+    }
+
+    const targetBucket = nextType === 'income' ? incomeCategories : expenseCategories;
+    const existsInNext = targetBucket.some(
+      (c) => c.name.trim().toLowerCase() === normSelected
+    );
+    setCategoryFilter(existsInNext ? selectedName : 'all');
   };
 
   // Filtering
   const filtered = transactions.filter((tx) => {
     if (typeFilter !== 'all' && tx.type !== typeFilter) return false;
-    if (categoryFilter !== 'all' && tx.category !== categoryFilter) return false;
+    if (categoryFilter !== 'all') {
+      const sepIdx = categoryFilter.indexOf('::');
+      if (sepIdx !== -1) {
+        const filterCatType = categoryFilter.slice(0, sepIdx);
+        const filterCatName = categoryFilter.slice(sepIdx + 2).trim().toLowerCase();
+        if (tx.type !== filterCatType || tx.category.trim().toLowerCase() !== filterCatName) {
+          return false;
+        }
+      } else if (tx.category.trim().toLowerCase() !== categoryFilter.trim().toLowerCase()) {
+        return false;
+      }
+    }
     if (searchTerm.trim()) {
       const q = searchTerm.toLowerCase();
       const matchTitle = tx.title.toLowerCase().includes(q);
@@ -150,11 +191,34 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
             className="neo-input py-2 px-2.5 text-xs font-black uppercase bg-white cursor-pointer w-full sm:w-auto"
           >
             <option value="all">All Categories</option>
-            {visibleCategories.map((c) => (
-              <option key={c.name} value={c.name}>
-                {c.name}
-              </option>
-            ))}
+            {typeFilter === 'all' ? (
+              <>
+                {expenseCategories.length > 0 && (
+                  <optgroup label="Expenses">
+                    {expenseCategories.map((c) => (
+                      <option key={c._id ?? `expense:${c.name}`} value={`expense::${c.name}`}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {incomeCategories.length > 0 && (
+                  <optgroup label="Income">
+                    {incomeCategories.map((c) => (
+                      <option key={c._id ?? `income:${c.name}`} value={`income::${c.name}`}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </>
+            ) : (
+              (typeFilter === 'income' ? incomeCategories : expenseCategories).map((c) => (
+                <option key={c._id ?? `${c.type}:${c.name}`} value={c.name}>
+                  {c.name}
+                </option>
+              ))
+            )}
           </select>
 
           {/* Sort Order */}
@@ -221,7 +285,7 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
               {sorted.map((tx) => {
                 const isExpense = tx.type === 'expense';
                 const isTransfer = tx.type === 'transfer';
-                const catColor = categoryColorMap.get(tx.category) || '#FFE600';
+                const catColor = getCategoryColor(tx);
                 return (
                   <div key={tx._id} className="p-3.5 flex flex-col gap-2 hover:bg-[#FFFDF5] transition-colors">
                     <div className="flex items-start justify-between gap-2">
@@ -311,7 +375,7 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
                 <tbody className="divide-y-2 divide-neutral-200 text-xs font-bold">
                   {sorted.map((tx) => {
                     const isExpense = tx.type === 'expense';
-                    const catColor = categoryColorMap.get(tx.category) || '#FFE600';
+                    const catColor = getCategoryColor(tx);
                     return (
                       <tr
                         key={tx._id}

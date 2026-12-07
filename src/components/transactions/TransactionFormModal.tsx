@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { NeoModal } from '../ui/NeoModal';
 import { NeoButton } from '../ui/NeoButton';
 import { NeoInput } from '../ui/NeoInput';
-import { Transaction, TransactionType, Category, Wallet } from '../../types';
+import { Transaction, TransactionType, Category, CategoriesByType, Wallet } from '../../types';
+import { resolveCategoriesByType } from '../../utils/categoryHelpers';
 import { ArrowDownLeft, ArrowUpRight, ArrowLeftRight, Calendar, Tag, FileText, Wallet as WalletIcon, Plus, Calculator, Delete } from 'lucide-react';
 import { CategoryFormModal } from '../categories/CategoryFormModal';
 import { formatUserError } from '../../utils/errorUtils';
@@ -97,6 +98,7 @@ interface TransactionFormModalProps {
   initialData?: Transaction | null;
   defaultType?: TransactionType;
   categories: Category[];
+  categoriesByType?: CategoriesByType;
   wallets?: Wallet[];
   currencySymbol?: string;
   onCreateCategory?: (data: {
@@ -114,6 +116,7 @@ export const TransactionFormModal: React.FC<TransactionFormModalProps> = ({
   initialData,
   defaultType = 'expense',
   categories,
+  categoriesByType,
   wallets = [],
   currencySymbol = '₹',
   onCreateCategory,
@@ -152,7 +155,9 @@ export const TransactionFormModal: React.FC<TransactionFormModalProps> = ({
       setTitle('');
       setAmount('');
       setCalcExpression('');
-      const defaultCat = categories.find((c) => c.type === activeType)?.name ||
+      const { income: incomeCats, expense: expenseCats } = resolveCategoriesByType(categories, categoriesByType);
+      const bucket = activeType === 'income' ? incomeCats : expenseCats;
+      const defaultCat = bucket[0]?.name ||
         (activeType === 'income' ? 'Salary & Wages' : activeType === 'transfer' ? 'Transfer' : 'Food & Dining');
       setCategory(defaultCat);
       setDate(new Date().toISOString().slice(0, 10));
@@ -190,7 +195,11 @@ export const TransactionFormModal: React.FC<TransactionFormModalProps> = ({
     }
   };
 
-  const filteredCategories = categories.filter((c) => c.type === (type === 'transfer' ? 'expense' : type));
+  const { income: incomeCategories, expense: expenseCategories } = resolveCategoriesByType(
+    categories,
+    categoriesByType
+  );
+  const filteredCategories = type === 'income' ? incomeCategories : expenseCategories;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -268,7 +277,7 @@ export const TransactionFormModal: React.FC<TransactionFormModalProps> = ({
             type="button"
             onClick={() => {
               setType('expense');
-              const firstExp = categories.find((c) => c.type === 'expense');
+              const firstExp = expenseCategories[0];
               if (firstExp) setCategory(firstExp.name);
             }}
             className={`py-2 px-2 text-[11px] sm:text-xs font-black uppercase flex items-center justify-center gap-1 border-2 transition-all cursor-pointer ${
@@ -285,7 +294,7 @@ export const TransactionFormModal: React.FC<TransactionFormModalProps> = ({
             type="button"
             onClick={() => {
               setType('income');
-              const firstInc = categories.find((c) => c.type === 'income');
+              const firstInc = incomeCategories[0];
               if (firstInc) setCategory(firstInc.name);
             }}
             className={`py-2 px-2 text-[11px] sm:text-xs font-black uppercase flex items-center justify-center gap-1 border-2 transition-all cursor-pointer ${
@@ -519,7 +528,7 @@ export const TransactionFormModal: React.FC<TransactionFormModalProps> = ({
               required
             >
               {filteredCategories.map((cat) => (
-                <option key={cat.name} value={cat.name}>
+                <option key={cat._id ?? `${cat.type}:${cat.name}`} value={cat.name}>
                   {cat.name}
                 </option>
               ))}

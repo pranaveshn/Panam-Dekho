@@ -150,7 +150,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
 
   const titleSizes = {
     sm: 'text-xs sm:text-base',
-    md: 'text-xs min-[400px]:text-sm sm:text-lg md:text-xl',
+    md: 'text-[11px] min-[380px]:text-sm sm:text-lg md:text-xl whitespace-nowrap',
     lg: 'text-lg sm:text-2xl',
     xl: 'text-2xl sm:text-4xl',
   };
@@ -176,7 +176,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
 
   const nameWrapperClasses = twMerge(
     'flex flex-col justify-center min-w-0',
-    compactOnMobile ? 'hidden min-[380px]:flex' : 'flex'
+    compactOnMobile ? 'flex' : 'flex'
   );
 
   return (

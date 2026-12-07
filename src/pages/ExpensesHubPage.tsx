@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Transaction,
   Category,
+  CategoriesByType,
   UserProfile,
   Wallet,
   WalletSummary,
@@ -31,6 +32,7 @@ interface ExpensesHubPageProps {
   // Transactions
   transactions: Transaction[];
   categories: Category[];
+  categoriesByType?: CategoriesByType;
   user: UserProfile | null;
   onOpenAddTransactionModal: () => void;
   onEditTransaction: (tx: Transaction) => void;
@@ -73,6 +75,7 @@ export const ExpensesHubPage: React.FC<ExpensesHubPageProps> = ({
   onSelectSubTab,
   transactions = [],
   categories = [],
+  categoriesByType,
   user,
   onOpenAddTransactionModal,
   onEditTransaction,
@@ -190,6 +193,7 @@ export const ExpensesHubPage: React.FC<ExpensesHubPageProps> = ({
           <TransactionsPage
             transactions={transactions}
             categories={categories}
+            categoriesByType={categoriesByType}
             user={user}
             onOpenAddModal={onOpenAddTransactionModal}
             onEdit={onEditTransaction}
@@ -226,6 +230,7 @@ export const ExpensesHubPage: React.FC<ExpensesHubPageProps> = ({
         {activeSubTab === 'categories' && (
           <CategoriesPage
             categories={categories}
+            categoriesByType={categoriesByType}
             onCreateCategory={onCreateCategory}
             onUpdateCategory={onUpdateCategory}
             onDeleteCategory={onDeleteCategory}

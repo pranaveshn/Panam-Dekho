@@ -48,13 +48,13 @@ export const list = query({
 });
 
 /**
- * List categories with usage stats (transaction count and total sum).
+ * List categories partitioned into { income, expense } buckets with per-type usage stats.
  */
 export const listWithStats = query({
   args: {},
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
-    if (!userId) return [];
+    if (!userId) return { income: [], expense: [] };
 
     const categories = await ctx.db
       .query("categories")
@@ -66,20 +66,38 @@ export const listWithStats = query({
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .collect();
 
-    const statsMap = new Map<string, { count: number; total: number }>();
+    const incomeStats = new Map<string, { count: number; total: number }>();
+    const expenseStats = new Map<string, { count: number; total: number }>();
 
     for (const tx of transactions) {
-      const current = statsMap.get(tx.category) || { count: 0, total: 0 };
+      if (tx.type !== "income" && tx.type !== "expense") continue;
+      const statsMap = tx.type === "income" ? incomeStats : expenseStats;
+      const key = tx.category.trim().toLowerCase();
+      const current = statsMap.get(key) || { count: 0, total: 0 };
       current.count += 1;
       current.total += tx.amount;
-      statsMap.set(tx.category, current);
+      statsMap.set(key, current);
     }
 
-    return categories.map((c) => ({
-      ...c,
-      transactionCount: statsMap.get(c.name)?.count || 0,
-      totalAmount: statsMap.get(c.name)?.total || 0,
-    }));
+    const income = [];
+    const expense = [];
+
+    for (const c of categories) {
+      const key = c.name.trim().toLowerCase();
+      const stats = c.type === "income" ? incomeStats.get(key) : expenseStats.get(key);
+      const enriched = {
+        ...c,
+        transactionCount: stats?.count || 0,
+        totalAmount: stats?.total || 0,
+      };
+      if (c.type === "income") {
+        income.push(enriched);
+      } else {
+        expense.push(enriched);
+      }
+    }
+
+    return { income, expense };
   },
 });
 
