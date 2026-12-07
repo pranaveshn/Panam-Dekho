@@ -6251,7 +6251,7 @@ async function runGetMarketIndices(ctx: any, args: { force?: boolean }) {
     const now = Date.now();
     const utcDay = new Date(now).getUTCDay();
     const isWeekday = utcDay !== 0 && utcDay !== 6;
-    const INDEX_CACHE_TTL_MS = isWeekday ? 60 * 1000 : 10 * 60 * 1000;
+    const INDEX_CACHE_TTL_MS = isWeekday ? 35 * 1000 : 10 * 60 * 1000;
 
     // 1. Check persistent cache (in parallel for speed)
     const cachedMap = new Map<string, any>();
@@ -6296,9 +6296,10 @@ async function runGetMarketIndices(ctx: any, args: { force?: boolean }) {
       }
     }
 
-    // 2. High-performance batch fetch for all global indices via Yahoo Finance (native index points, no FX conversion)
+    // 2. High-performance batch fetch for global indices via Yahoo Finance (native index points, no FX conversion).
+    // Note: Yahoo ^BSESN (SENSEX) is 15-min delayed, so exclude it here and resolve via official live BSE India API / Google Finance in Step 3.
     const batchMap = await fetchBatchYahooQuotes(
-      indices.map((i) => i.symbol),
+      indices.filter((i) => i.key !== "sensex").map((i) => i.symbol),
       { convertToInr: false }
     );
     const resolvedByKey = new Map<
@@ -6359,8 +6360,36 @@ async function runGetMarketIndices(ctx: any, args: { force?: boolean }) {
         let liveChange = 0;
         let liveChangePct = 0;
 
+        // Tier 0 (SENSEX): Official BSE India live index API (real-time, zero 15-min Yahoo delay)
+        if (idx.key === "sensex") {
+          try {
+            const bseRes = await fetch("https://api.bseindia.com/BseIndiaAPI/api/GetLinknew/w?code=16", {
+              headers: {
+                "User-Agent": DESKTOP_USER_AGENT,
+                Accept: "application/json",
+                Referer: "https://www.bseindia.com/",
+              },
+              signal: AbortSignal.timeout(3500),
+            });
+            if (bseRes.ok) {
+              const bse: any = await bseRes.json();
+              const curr = parseFloat(String(bse?.CurrValue || "").replace(/,/g, ""));
+              if (Number.isFinite(curr) && curr > 0) {
+                const prev = parseFloat(String(bse?.Prev_Close || "").replace(/,/g, ""));
+                const chgRaw = parseFloat(String(bse?.Chg || "").replace(/,/g, ""));
+                const pctRaw = parseFloat(String(bse?.ChgPer || "").replace(/[%+,]/g, ""));
+                livePrice = curr;
+                liveChange = Number.isFinite(chgRaw) ? chgRaw : (Number.isFinite(prev) && prev > 0 ? curr - prev : 0);
+                liveChangePct = Number.isFinite(pctRaw)
+                  ? (liveChange < 0 && pctRaw > 0 ? -pctRaw : pctRaw)
+                  : (Number.isFinite(prev) && prev > 0 ? Number(((liveChange / prev) * 100).toFixed(2)) : 0);
+              }
+            }
+          } catch {}
+        }
+
         // Tier 1: Real-time Google Finance official exchange feed
-        if (idx.googleTicker) {
+        if (!livePrice && idx.googleTicker) {
           try {
             const gRes = await fetch(
               `https://www.google.com/finance/quote/${encodeURIComponent(idx.googleTicker)}`,
