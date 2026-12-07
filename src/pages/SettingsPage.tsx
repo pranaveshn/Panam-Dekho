@@ -115,7 +115,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             SETTINGS & SECURITY
           </h2>
           <p className="text-xs font-bold text-white/90 mt-0.5">
-            Manage your 6-digit PIN lock, currency preferences, and account security.
+            Manage your 4 & 6-digit PIN lock, currency preferences, and account security.
           </p>
         </div>
       </div>

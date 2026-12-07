@@ -693,6 +693,7 @@ export function AppContent() {
         onOpenNotifications={() => setIsNotificationsOpen(true)}
         onOpenTransactionModal={() => handleOpenTransactionModal('expense')}
         onOpenPinSetup={() => setIsPinSetupModalOpen(true)}
+        onGoHome={() => setActiveTab('overview')}
       />
 
       <div className="flex-1 flex w-full max-w-7xl mx-auto pb-24 md:pb-8 min-w-0">

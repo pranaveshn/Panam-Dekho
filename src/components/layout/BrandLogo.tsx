@@ -6,6 +6,7 @@ interface BrandLogoProps {
   showSubtitle?: boolean;
   className?: string;
   compactOnMobile?: boolean;
+  onNameClick?: () => void;
 }
 
 /**
@@ -104,8 +105,9 @@ export const DollarDGlyph: React.FC<{ className?: string }> = ({ className = 'h-
     style={{ display: 'inline-block', verticalAlign: '-0.08em' }}
     aria-label="D"
   >
-    {/* Top Dollar Vertical Prong */}
-    <rect x="10.5" y="0.5" width="2.6" height="3.5" rx="0.6" fill="currentColor" />
+    {/* Dual Vertical Dollar ($) Lines slicing through 'D' */}
+    <rect x="9.2" y="0.5" width="2" height="27" rx="0.6" fill="currentColor" />
+    <rect x="13" y="0.5" width="2" height="27" rx="0.6" fill="currentColor" />
 
     {/* Main Solid Capital 'D' with transparent counter (evenodd) */}
     <path
@@ -129,12 +131,6 @@ export const DollarDGlyph: React.FC<{ className?: string }> = ({ className = 'h-
       "
       fill="currentColor"
     />
-
-    {/* Vertical Dollar Currency Spine slicing through 'D' counter */}
-    <rect x="10.5" y="7.5" width="2.6" height="13" fill="currentColor" />
-
-    {/* Bottom Dollar Vertical Prong */}
-    <rect x="10.5" y="24.5" width="2.6" height="3.5" rx="0.6" fill="currentColor" />
   </svg>
 );
 
@@ -143,6 +139,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
   showSubtitle = true,
   className,
   compactOnMobile = false,
+  onNameClick,
 }) => {
   const iconSizes = {
     sm: 'w-6 h-6 sm:w-7 sm:h-7',
@@ -158,30 +155,54 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
     xl: 'text-2xl sm:text-4xl',
   };
 
+  const nameContent = (
+    <>
+      <div className="flex items-center gap-1 sm:gap-1.5 leading-none">
+        <span className={twMerge('font-black tracking-tight text-[#121212]', titleSizes[size])}>
+          Panam
+        </span>
+        <span className={twMerge('font-black tracking-tight text-[#121212] leading-none inline-flex items-center gap-[1px]', titleSizes[size])}>
+          <DollarDGlyph className="h-[0.88em] w-auto shrink-0" />
+          <span>ekho</span>
+        </span>
+      </div>
+      {showSubtitle && (
+        <span className="text-[10px] font-mono font-bold tracking-wider text-neutral-600 uppercase mt-1 truncate">
+          Panam Dekho · See Your Money. Control Your Spending.
+        </span>
+      )}
+    </>
+  );
+
+  const nameWrapperClasses = twMerge(
+    'flex flex-col justify-center min-w-0',
+    compactOnMobile ? 'hidden min-[380px]:flex' : 'flex'
+  );
+
   return (
-    <div className={twMerge('flex items-center gap-1.5 sm:gap-3 select-none cursor-pointer group shrink-0 min-w-0', className)}>
+    <div className={twMerge('flex items-center gap-1.5 sm:gap-3 select-none shrink-0 min-w-0', className)}>
       {/* High-Contrast Neo-Brutalist Badge with Unchanged Original 'P' Logo */}
-      <div className="relative bg-[#FFE600] border-[2px] sm:border-[2.5px] border-[#121212] shadow-neo-sm p-1 sm:p-1.5 flex items-center justify-center shrink-0 transition-transform group-hover:scale-105 group-hover:shadow-neo">
+      <div className="relative bg-[#FFE600] border-[2px] sm:border-[2.5px] border-[#121212] shadow-neo-sm p-1 sm:p-1.5 flex items-center justify-center shrink-0">
         <PanamBitcoinIcon className={iconSizes[size]} />
       </div>
 
-      {/* Brand Typography with 'D' in Dollar Theme for Dekho */}
-      <div className={twMerge('flex flex-col justify-center min-w-0', compactOnMobile ? 'hidden min-[380px]:flex' : 'flex')}>
-        <div className="flex items-center gap-1 sm:gap-1.5 leading-none">
-          <span className={twMerge('font-black tracking-tight text-[#121212]', titleSizes[size])}>
-            Panam
-          </span>
-          <span className={twMerge('font-black tracking-tight text-[#121212] bg-[#FFE600] px-1 sm:px-1.5 py-0.5 border border-[#121212] shadow-neo-sm leading-none inline-flex items-center gap-[1px]', titleSizes[size])}>
-            <DollarDGlyph className="h-[0.88em] w-auto shrink-0" />
-            <span>ekho</span>
-          </span>
-        </div>
-        {showSubtitle && (
-          <span className="text-[10px] font-mono font-bold tracking-wider text-neutral-600 uppercase mt-1 truncate">
-            Panam Dekho · See Your Money. Control Your Spending.
-          </span>
-        )}
-      </div>
+      {/* Brand Typography: single clickable name when onNameClick is provided */}
+      {onNameClick ? (
+        <button
+          type="button"
+          onClick={onNameClick}
+          title="Go to Home"
+          aria-label="Panam Dekho — Go to Home"
+          className={twMerge(
+            nameWrapperClasses,
+            'cursor-pointer text-left bg-transparent border-0 p-0 hover:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#121212] transition-opacity'
+          )}
+        >
+          {nameContent}
+        </button>
+      ) : (
+        <div className={nameWrapperClasses}>{nameContent}</div>
+      )}
     </div>
   );
 };

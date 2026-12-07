@@ -14,6 +14,7 @@ interface HeaderProps {
   onOpenTransactionModal: () => void;
   onOpenPinSetup: () => void;
   onRefresh?: () => void;
+  onGoHome?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -23,6 +24,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenTransactionModal,
   onOpenPinSetup: _onOpenPinSetup,
   onRefresh,
+  onGoHome,
 }) => {
   const { signOut } = useAuthActions();
   const { isPrivacyMode, togglePrivacyMode } = usePrivacy();
@@ -31,7 +33,7 @@ export const Header: React.FC<HeaderProps> = ({
     <header className="app-header">
       <div className="app-header-inner">
         <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-          <BrandLogo size="md" showSubtitle={false} compactOnMobile={true} />
+          <BrandLogo size="md" showSubtitle={false} compactOnMobile={true} onNameClick={onGoHome} />
         </div>
 
         <div className="flex items-center gap-1 min-[400px]:gap-1.5 sm:gap-2 shrink-0">
