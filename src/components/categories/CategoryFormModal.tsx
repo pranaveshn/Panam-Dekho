@@ -106,9 +106,12 @@ export const CategoryFormModal: React.FC<CategoryFormModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title={initialData ? 'EDIT CATEGORY' : 'NEW CATEGORY'}
-      maxWidth="md"
+      maxWidth="xl"
     >
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+          {/* Left Column: Preview, Type, Name & Badge Color */}
+          <div className="flex flex-col gap-3.5">
         {/* Live Preview Card (MyMoney Style) */}
         <div className="p-4 bg-[#FFFDF5] border-[3px] border-[#121212] shadow-neo flex items-center gap-4">
           <div
@@ -214,7 +217,10 @@ export const CategoryFormModal: React.FC<CategoryFormModalProps> = ({
             ))}
           </div>
         </div>
+          </div>
 
+          {/* Right Column: Icon Search & Grid */}
+          <div className="flex flex-col gap-3.5">
         {/* Icon Selector with Category Filter & Search */}
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between">
@@ -269,7 +275,7 @@ export const CategoryFormModal: React.FC<CategoryFormModalProps> = ({
           </div>
 
           {/* Icon Grid (Compact 7-8 columns like original) */}
-          <div className="grid grid-cols-7 sm:grid-cols-8 gap-1.5 p-2 bg-neutral-50 border-2 border-[#121212] max-h-48 overflow-y-auto overscroll-contain">
+          <div className="grid grid-cols-7 sm:grid-cols-8 gap-1.5 p-2 bg-neutral-50 border-2 border-[#121212] max-h-48 lg:max-h-64 overflow-y-auto overscroll-contain">
             {filteredIcons.map((item) => {
               const isSelected = icon === item.name;
               return (
@@ -299,6 +305,8 @@ export const CategoryFormModal: React.FC<CategoryFormModalProps> = ({
                 No icons found matching "{iconSearch}"
               </div>
             )}
+          </div>
+        </div>
           </div>
         </div>
 

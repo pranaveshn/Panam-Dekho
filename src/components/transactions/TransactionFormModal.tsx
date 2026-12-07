@@ -258,7 +258,7 @@ export const TransactionFormModal: React.FC<TransactionFormModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title={initialData ? 'EDIT TRANSACTION' : 'ADD NEW TRANSACTION'}
-      maxWidth="md"
+      maxWidth="lg"
     >
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         {/* Type Toggle: Expense, Income, Transfer */}
@@ -313,6 +313,9 @@ export const TransactionFormModal: React.FC<TransactionFormModalProps> = ({
           </button>
         </div>
 
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+          {/* Left Column: Amount, Calculator & Account */}
+          <div className="flex flex-col gap-3.5">
         {/* Amount Input with Built-in Calculator */}
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between">
@@ -476,7 +479,10 @@ export const TransactionFormModal: React.FC<TransactionFormModalProps> = ({
             )}
           </div>
         )}
+          </div>
 
+          {/* Right Column: Title, Category, Date & Notes */}
+          <div className="flex flex-col gap-3.5">
         {/* Title Input */}
         <NeoInput
           label="Title / Description"
@@ -542,6 +548,8 @@ export const TransactionFormModal: React.FC<TransactionFormModalProps> = ({
           onChange={(e) => setNotes(e.target.value)}
           placeholder="Add tags, bill refs, context..."
         />
+          </div>
+        </div>
 
         {error && (
           <div className="bg-[#FF4343] text-white text-xs font-bold p-2.5 border-2 border-[#121212] shadow-neo-sm">

@@ -132,7 +132,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title={initialData ? 'EDIT WALLET / ACCOUNT' : 'ADD NEW WALLET / ACCOUNT'}
-      maxWidth="md"
+      maxWidth="lg"
     >
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         {error && (
@@ -141,6 +141,9 @@ export const WalletModal: React.FC<WalletModalProps> = ({
           </div>
         )}
 
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+          {/* Left Column: Account Name, Type & Balance */}
+          <div className="flex flex-col gap-3.5">
         {/* Account Name */}
         <NeoInput
           label="Account / Wallet Name *"
@@ -217,7 +220,10 @@ export const WalletModal: React.FC<WalletModalProps> = ({
             />
           </div>
         </div>
+          </div>
 
+          {/* Right Column: Theme, Default & Notes */}
+          <div className="flex flex-col gap-3.5">
         {/* Color Palette Selector */}
         <div className="flex flex-col gap-1.5">
           <label className="text-xs font-black uppercase text-[#121212] flex items-center gap-1">
@@ -260,6 +266,8 @@ export const WalletModal: React.FC<WalletModalProps> = ({
             placeholder="e.g. Salary deposits, online orders, emergency cash"
             className="neo-input px-3 py-2 text-xs font-bold"
           />
+        </div>
+          </div>
         </div>
 
         {/* Submit Actions */}

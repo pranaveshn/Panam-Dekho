@@ -145,7 +145,7 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
           </div>
         </div>
       }
-      maxWidth="lg"
+      maxWidth="xl"
     >
       <div className="flex flex-col gap-4">
         {/* Device Push Notifications Banner */}

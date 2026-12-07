@@ -101,7 +101,7 @@ export const TransferModal: React.FC<TransferModalProps> = ({
   };
 
   return (
-    <NeoModal isOpen={isOpen} onClose={onClose} title="TRANSFER BETWEEN ACCOUNTS" maxWidth="md">
+    <NeoModal isOpen={isOpen} onClose={onClose} title="TRANSFER BETWEEN ACCOUNTS" maxWidth="lg">
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         {error && (
           <div className="p-3 bg-[#FF4343] text-white text-xs font-black border-2 border-[#121212] shadow-neo-sm">
@@ -174,6 +174,9 @@ export const TransferModal: React.FC<TransferModalProps> = ({
           </div>
         </div>
 
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+          {/* Left Column: Transfer Amount & Balance Simulation */}
+          <div className="flex flex-col gap-3">
         {/* Transfer Amount */}
         <div className="flex flex-col gap-1">
           <label className="text-xs font-black uppercase text-[#121212]">
@@ -223,9 +226,12 @@ export const TransferModal: React.FC<TransferModalProps> = ({
             </div>
           </div>
         )}
+          </div>
 
+          {/* Right Column: Date & Notes */}
+          <div className="flex flex-col gap-3">
         {/* Date & Notes */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3">
           <div className="flex flex-col gap-1">
             <label className="text-xs font-black uppercase text-[#121212]">Transfer Date</label>
             <input
@@ -245,6 +251,8 @@ export const TransferModal: React.FC<TransferModalProps> = ({
               placeholder="e.g. ATM cash withdrawal, wallet reload"
               className="neo-input px-3 py-2 text-xs font-bold"
             />
+          </div>
+        </div>
           </div>
         </div>
 

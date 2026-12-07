@@ -681,7 +681,7 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
             ? 'EDIT INVESTMENT ASSET'
             : 'ADD INVESTMENT ASSET'
       }
-      maxWidth="md"
+      maxWidth={mode === 'topup' ? 'md' : 'xl'}
     >
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         {/* ── TOP-UP MODE ACTIVE BANNER ── */}
@@ -767,7 +767,8 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
 
         {/* ── NORMAL MODE INPUTS ── */}
         {mode === 'normal' && (
-          <>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+            <div className="flex flex-col gap-3.5">
             {/* Asset Name with Universal AMFI & Indian Market Autocomplete */}
             <div className="flex flex-col gap-1.5 relative">
               <div className="relative">
@@ -1185,6 +1186,10 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
               </div>
             )}
 
+            </div>
+
+            {/* Right Column: Valuation, Units, Date, SIP, Broker & Notes */}
+            <div className="flex flex-col gap-3.5">
             {/* Invested Capital vs Current Valuation */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="flex flex-col gap-1.5">
@@ -1442,7 +1447,8 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
                 />
               </div>
             </div>
-          </>
+            </div>
+          </div>
         )}
 
         {error && (

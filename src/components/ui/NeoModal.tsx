@@ -11,9 +11,9 @@ interface NeoModalProps {
 }
 
 const maxWidthStyles = {
-  sm: 'max-w-sm',
-  md: 'max-w-md',
-  lg: 'max-w-2xl',
+  sm: 'max-w-md',
+  md: 'max-w-xl',
+  lg: 'max-w-3xl',
   xl: 'max-w-5xl',
   '2xl': 'max-w-6xl',
   full: 'max-w-[96vw]',
@@ -62,7 +62,7 @@ export const NeoModal: React.FC<NeoModalProps> = ({
             <X size={18} strokeWidth={3} />
           </button>
         </div>
-        <div className="p-3.5 sm:p-5 overflow-y-auto overscroll-contain pb-[max(1rem,env(safe-area-inset-bottom))] flex-1">
+        <div className="p-3.5 sm:p-5 overflow-y-auto overflow-x-hidden overscroll-contain pb-[max(1rem,env(safe-area-inset-bottom))] flex-1">
           {children}
         </div>
       </div>

@@ -3773,21 +3773,77 @@ interface ExchangeSchedule {
   openMin: number;
   closeMin: number;
   countryCode: string;
+  tradingDays?: number[];
+  fridayCloseMin?: number;
 }
+
+const GLOBAL_EXCHANGE_SCHEDULES: Record<string, ExchangeSchedule> = {
+  L: { timeZone: "Europe/London", openMin: 480, closeMin: 990, countryCode: "GB" },
+  IR: { timeZone: "Europe/Dublin", openMin: 480, closeMin: 990, countryCode: "IE" },
+  LS: { timeZone: "Europe/Lisbon", openMin: 480, closeMin: 990, countryCode: "PT" },
+  DE: { timeZone: "Europe/Berlin", openMin: 540, closeMin: 1050, countryCode: "DE" },
+  F: { timeZone: "Europe/Berlin", openMin: 540, closeMin: 1050, countryCode: "DE" },
+  PA: { timeZone: "Europe/Paris", openMin: 540, closeMin: 1050, countryCode: "FR" },
+  AS: { timeZone: "Europe/Amsterdam", openMin: 540, closeMin: 1050, countryCode: "NL" },
+  BR: { timeZone: "Europe/Brussels", openMin: 540, closeMin: 1050, countryCode: "BE" },
+  MI: { timeZone: "Europe/Rome", openMin: 540, closeMin: 1050, countryCode: "IT" },
+  MC: { timeZone: "Europe/Madrid", openMin: 540, closeMin: 1050, countryCode: "ES" },
+  VI: { timeZone: "Europe/Vienna", openMin: 540, closeMin: 1050, countryCode: "AT" },
+  SW: { timeZone: "Europe/Zurich", openMin: 540, closeMin: 1050, countryCode: "CH" },
+  ST: { timeZone: "Europe/Stockholm", openMin: 540, closeMin: 1050, countryCode: "SE" },
+  OL: { timeZone: "Europe/Oslo", openMin: 540, closeMin: 985, countryCode: "NO" },
+  CO: { timeZone: "Europe/Copenhagen", openMin: 540, closeMin: 1020, countryCode: "DK" },
+  HE: { timeZone: "Europe/Helsinki", openMin: 600, closeMin: 1110, countryCode: "FI" },
+  WA: { timeZone: "Europe/Warsaw", openMin: 540, closeMin: 1010, countryCode: "PL" },
+  IS: { timeZone: "Europe/Istanbul", openMin: 580, closeMin: 1080, countryCode: "TR" },
+  T: { timeZone: "Asia/Tokyo", openMin: 540, closeMin: 930, countryCode: "JP" },
+  HK: { timeZone: "Asia/Hong_Kong", openMin: 570, closeMin: 960, countryCode: "HK" },
+  SS: { timeZone: "Asia/Shanghai", openMin: 570, closeMin: 900, countryCode: "CN" },
+  SZ: { timeZone: "Asia/Shanghai", openMin: 570, closeMin: 900, countryCode: "CN" },
+  KS: { timeZone: "Asia/Seoul", openMin: 540, closeMin: 930, countryCode: "KR" },
+  KQ: { timeZone: "Asia/Seoul", openMin: 540, closeMin: 930, countryCode: "KR" },
+  TW: { timeZone: "Asia/Taipei", openMin: 540, closeMin: 810, countryCode: "TW" },
+  TWO: { timeZone: "Asia/Taipei", openMin: 540, closeMin: 810, countryCode: "TW" },
+  SI: { timeZone: "Asia/Singapore", openMin: 540, closeMin: 1020, countryCode: "SG" },
+  JK: { timeZone: "Asia/Jakarta", openMin: 540, closeMin: 950, countryCode: "ID" },
+  KL: { timeZone: "Asia/Kuala_Lumpur", openMin: 540, closeMin: 1005, countryCode: "MY" },
+  BK: { timeZone: "Asia/Bangkok", openMin: 600, closeMin: 990, countryCode: "TH" },
+  PS: { timeZone: "Asia/Manila", openMin: 570, closeMin: 885, countryCode: "PH" },
+  VN: { timeZone: "Asia/Ho_Chi_Minh", openMin: 540, closeMin: 885, countryCode: "VN" },
+  TO: { timeZone: "America/Toronto", openMin: 570, closeMin: 960, countryCode: "CA" },
+  V: { timeZone: "America/Toronto", openMin: 570, closeMin: 960, countryCode: "CA" },
+  MX: { timeZone: "America/Mexico_City", openMin: 510, closeMin: 900, countryCode: "MX" },
+  SA: { timeZone: "America/Sao_Paulo", openMin: 600, closeMin: 1020, countryCode: "BR" },
+  SN: { timeZone: "America/Santiago", openMin: 570, closeMin: 960, countryCode: "CL" },
+  BA: { timeZone: "America/Argentina/Buenos_Aires", openMin: 660, closeMin: 1020, countryCode: "AR" },
+  AX: { timeZone: "Australia/Sydney", openMin: 600, closeMin: 960, countryCode: "AU" },
+  NZ: { timeZone: "Pacific/Auckland", openMin: 600, closeMin: 1005, countryCode: "NZ" },
+  JO: { timeZone: "Africa/Johannesburg", openMin: 540, closeMin: 1020, countryCode: "ZA" },
+  SR: { timeZone: "Asia/Riyadh", openMin: 600, closeMin: 900, countryCode: "SA", tradingDays: [0, 1, 2, 3, 4] },
+  CA: { timeZone: "Africa/Cairo", openMin: 600, closeMin: 870, countryCode: "EG", tradingDays: [0, 1, 2, 3, 4] },
+  AD: { timeZone: "Asia/Dubai", openMin: 600, closeMin: 900, countryCode: "AE" },
+  AE: { timeZone: "Asia/Dubai", openMin: 600, closeMin: 900, countryCode: "AE" },
+  TA: { timeZone: "Asia/Jerusalem", openMin: 599, closeMin: 1045, fridayCloseMin: 830, countryCode: "IL" },
+};
+
+const US_DEFAULT_EXCHANGE_SCHEDULE: ExchangeSchedule = {
+  timeZone: "America/New_York",
+  openMin: 570,
+  closeMin: 960,
+  countryCode: "US",
+};
+
+const GLOBAL_EXCHANGE_SUFFIX_RE = new RegExp(`\\.(${Object.keys(GLOBAL_EXCHANGE_SCHEDULES).join("|")})$`, "i");
 
 function getGlobalExchangeSchedule(symbolOrTicker?: string): ExchangeSchedule {
   const s = (symbolOrTicker || "").trim().toUpperCase();
-  if (s.endsWith(".L")) return { timeZone: "Europe/London", openMin: 480, closeMin: 990, countryCode: "GB" };
-  if (s.endsWith(".DE") || s.endsWith(".F")) return { timeZone: "Europe/Berlin", openMin: 540, closeMin: 1050, countryCode: "DE" };
-  if (s.endsWith(".PA") || s.endsWith(".AS") || s.endsWith(".BR")) return { timeZone: "Europe/Paris", openMin: 540, closeMin: 1050, countryCode: "FR" };
-  if (s.endsWith(".SW")) return { timeZone: "Europe/Zurich", openMin: 540, closeMin: 1050, countryCode: "CH" };
-  if (s.endsWith(".T")) return { timeZone: "Asia/Tokyo", openMin: 540, closeMin: 930, countryCode: "JP" };
-  if (s.endsWith(".HK")) return { timeZone: "Asia/Hong_Kong", openMin: 570, closeMin: 960, countryCode: "HK" };
-  if (s.endsWith(".TO") || s.endsWith(".V")) return { timeZone: "America/Toronto", openMin: 570, closeMin: 960, countryCode: "CA" };
-  if (s.endsWith(".AX")) return { timeZone: "Australia/Sydney", openMin: 600, closeMin: 960, countryCode: "AU" };
-  if (s.endsWith(".SI")) return { timeZone: "Asia/Singapore", openMin: 540, closeMin: 1020, countryCode: "SG" };
-  // Default: US Equities & ETFs (NYSE / NASDAQ)
-  return { timeZone: "America/New_York", openMin: 570, closeMin: 960, countryCode: "US" };
+  const dotIdx = s.lastIndexOf(".");
+  if (dotIdx > 0) {
+    const suffix = s.slice(dotIdx + 1);
+    if (GLOBAL_EXCHANGE_SCHEDULES[suffix]) return GLOBAL_EXCHANGE_SCHEDULES[suffix];
+  }
+  // Default: US Equities & ETFs (NYSE / NASDAQ): 9:30 AM - 4:00 PM ET (8:00 PM - 2:30 AM IST EST; 7:00 PM - 1:30 AM IST EDT)
+  return US_DEFAULT_EXCHANGE_SCHEDULE;
 }
 
 export function isGlobalEquityInstrument(name: string, ticker?: string, isin?: string, cachedSymbol?: string): boolean {
@@ -3807,7 +3863,7 @@ export function isGlobalEquityInstrument(name: string, ticker?: string, isin?: s
   }
   const cleanName = (name || "").trim().toUpperCase();
   if (cleanName.endsWith(".NS") || cleanName.endsWith(".BO")) return false;
-  if (/\.(L|DE|F|PA|AS|SW|T|HK|TO|AX|SI)$/i.test(cleanName)) return true;
+  if (GLOBAL_EXCHANGE_SUFFIX_RE.test(cleanName)) return true;
   return false;
 }
 
@@ -3834,27 +3890,34 @@ function getZonedDateParts(date: Date, timeZone: string): { year: number; month:
   return { year, month, day, dayOfWeek, minutes: hour * 60 + minute, dateStr };
 }
 
+function getEffectiveExchangeCloseMin(sched: ExchangeSchedule, dayOfWeek: number): number {
+  return dayOfWeek === 5 && sched.fridayCloseMin !== undefined ? sched.fridayCloseMin : sched.closeMin;
+}
+
 async function getGlobalMarketStatusAndCloseMs(symbolOrTicker?: string): Promise<{ isOpen: boolean; latestCloseTimeMs: number }> {
   const sched = getGlobalExchangeSchedule(symbolOrTicker);
+  const tradingDays = sched.tradingDays || [1, 2, 3, 4, 5];
   const now = new Date();
   const zp = getZonedDateParts(now, sched.timeZone);
   const holidays = await ensureCountryHolidaysLoaded(sched.countryCode, zp.year);
 
-  const isWeekend = zp.dayOfWeek === 0 || zp.dayOfWeek === 6;
+  const isTradingDay = tradingDays.includes(zp.dayOfWeek);
   const isHoliday = holidays.has(zp.dateStr);
-  const isTrading = zp.minutes >= sched.openMin && zp.minutes <= sched.closeMin;
-  const isOpen = !isWeekend && !isHoliday && isTrading;
+  const closeMin = getEffectiveExchangeCloseMin(sched, zp.dayOfWeek);
+  const isTrading = zp.minutes >= sched.openMin && zp.minutes <= closeMin;
+  const isOpen = isTradingDay && !isHoliday && isTrading;
 
   let probe = new Date(now);
-  if (zp.minutes < sched.closeMin) {
+  if (zp.minutes < closeMin) {
     probe = new Date(probe.getTime() - 24 * 60 * 60 * 1000);
   }
   let latestCloseTimeMs = 0;
   for (let i = 0; i < 14; i++) {
     const p = getZonedDateParts(probe, sched.timeZone);
     const pHolidays = p.year === zp.year ? holidays : await ensureCountryHolidaysLoaded(sched.countryCode, p.year);
-    if (p.dayOfWeek !== 0 && p.dayOfWeek !== 6 && !pHolidays.has(p.dateStr)) {
-      const diffMin = sched.closeMin - p.minutes;
+    if (tradingDays.includes(p.dayOfWeek) && !pHolidays.has(p.dateStr)) {
+      const pCloseMin = getEffectiveExchangeCloseMin(sched, p.dayOfWeek);
+      const diffMin = pCloseMin - p.minutes;
       latestCloseTimeMs = Math.floor((probe.getTime() + diffMin * 60 * 1000) / 60000) * 60000;
       break;
     }

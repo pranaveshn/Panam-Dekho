@@ -208,9 +208,12 @@ export const BudgetModal: React.FC<BudgetModalProps> = ({
             ? 'CREATE RECURRING BUDGET'
             : 'CREATE ONE-TIME SETUP BUDGET'
       }
-      maxWidth="md"
+      maxWidth="xl"
     >
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+          {/* Left Column: Core Budget Details */}
+          <div className="flex flex-col gap-3.5">
         {/* Budget Name */}
         <NeoInput
           label="Budget Name"
@@ -359,7 +362,10 @@ export const BudgetModal: React.FC<BudgetModalProps> = ({
             />
           </div>
         </div>
+          </div>
 
+          {/* Right Column: Recurrence & Low-Balance Alerts */}
+          <div className="flex flex-col gap-3.5">
         {/* Recurring Toggle Switch (ON / OFF) */}
         <div className="p-3 bg-[#FFFDF5] border-2 border-[#121212] shadow-neo-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex flex-col">
@@ -597,6 +603,8 @@ export const BudgetModal: React.FC<BudgetModalProps> = ({
               </div>
             </div>
           )}
+        </div>
+          </div>
         </div>
 
         {error && (

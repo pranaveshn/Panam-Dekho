@@ -379,7 +379,7 @@ export const StatementModal: React.FC<StatementModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title="DOWNLOAD ACCOUNT STATEMENT"
-      maxWidth="lg"
+      maxWidth="xl"
     >
       <div className="flex flex-col gap-5">
         
