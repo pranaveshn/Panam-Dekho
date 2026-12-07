@@ -5,6 +5,7 @@ import { NeoInput } from '../ui/NeoInput';
 import { Budget, Category, RecurrenceType, Wallet } from '../../types';
 import { CalendarSync, Tag, AlertTriangle, ShieldAlert, Coins, Sparkles, RefreshCw, Layers, Plus, Percent } from 'lucide-react';
 import { CategoryFormModal } from '../categories/CategoryFormModal';
+import { formatUserError } from '../../utils/errorUtils';
 
 interface BudgetModalProps {
   isOpen: boolean;
@@ -185,7 +186,7 @@ export const BudgetModal: React.FC<BudgetModalProps> = ({
       onClose();
     } catch (err: any) {
       setIsSubmitting(false);
-      setError(err?.message || 'Failed to save budget. Please try again.');
+      setError(formatUserError(err, 'Failed to save budget. Please try again.'));
     }
   };
 

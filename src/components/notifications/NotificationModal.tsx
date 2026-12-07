@@ -14,6 +14,7 @@ import {
   Wallet as WalletIcon,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { formatUserError } from '../../utils/errorUtils';
 
 interface NotificationModalProps {
   isOpen: boolean;
@@ -98,7 +99,7 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
         ...prev,
         [budget._id]: { ...state, isToppingUp: false },
       }));
-      toast.error(err?.message || 'Failed to add money. Please try again.');
+      toast.error(formatUserError(err, 'Failed to add money. Please try again.'));
     }
   };
 

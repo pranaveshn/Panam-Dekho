@@ -5,6 +5,7 @@ import { Wallet } from '../../types';
 import { ArrowRightLeft, ArrowDown, Wallet as WalletIcon, Calendar } from 'lucide-react';
 import { getWalletIcon } from './WalletCard';
 import { formatCurrency } from '../../context/PrivacyContext';
+import { formatUserError } from '../../utils/errorUtils';
 
 interface TransferModalProps {
   isOpen: boolean;
@@ -96,7 +97,7 @@ export const TransferModal: React.FC<TransferModalProps> = ({
       onClose();
     } catch (err: any) {
       setIsSubmitting(false);
-      setError(err?.message || 'Failed to complete transfer');
+      setError(formatUserError(err, 'Failed to complete transfer'));
     }
   };
 

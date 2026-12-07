@@ -3,6 +3,7 @@ import { NeoModal } from '../ui/NeoModal';
 import { NeoButton } from '../ui/NeoButton';
 import { NeoInput } from '../ui/NeoInput';
 import { Investment, AssetType } from '../../types';
+import { formatUserError } from '../../utils/errorUtils';
 import {
   TrendingUp,
   Layers,
@@ -595,7 +596,7 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
         onClose();
       } catch (err: any) {
         setIsSubmitting(false);
-        setError(err?.message || 'Failed to top up holding. Please try again.');
+        setError(formatUserError(err, 'Failed to top up holding. Please try again.'));
       }
       return;
     }
@@ -663,7 +664,7 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
       onClose();
     } catch (err: any) {
       setIsSubmitting(false);
-      setError(err?.message || 'Failed to save investment. Please try again.');
+      setError(formatUserError(err, 'Failed to save investment. Please try again.'));
     }
   };
 

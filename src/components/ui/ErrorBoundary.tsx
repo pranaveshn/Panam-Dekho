@@ -1,5 +1,6 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import { AlertTriangle, RefreshCw, Trash2 } from 'lucide-react';
+import { formatUserError } from '../../utils/errorUtils';
 
 interface Props {
   children: ReactNode;
@@ -49,7 +50,7 @@ export class ErrorBoundary extends Component<Props, State> {
                 Something went wrong
               </h2>
               <p className="text-xs font-semibold text-neutral-600 mt-1">
-                {this.state.error?.message || 'An unexpected rendering error occurred.'}
+                {formatUserError(this.state.error, 'An unexpected rendering error occurred.')}
               </p>
             </div>
 

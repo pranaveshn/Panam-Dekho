@@ -4,6 +4,7 @@ import { usePrivacy } from '../../context/PrivacyContext';
 import { ensureClientIndianHolidaysLoaded, getClientGlobalMarketStatusAndCloseMs, isClientGlobalEquity, isIndianStockMarketOpen } from '../../utils/liveMarketService';
 import { NeoButton } from '../ui/NeoButton';
 import { NeoModal } from '../ui/NeoModal';
+import { formatUserError } from '../../utils/errorUtils';
 import { toast } from 'sonner';
 import { AllocationChart } from './InvestmentChart';
 import { ReturnsChart } from './InvestmentChart';
@@ -200,7 +201,7 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
       }
     } catch (err: any) {
       console.warn('[Dashboard] Backend sync action error:', err);
-      if (!silent) toast.error('Sync failed: ' + (err?.message || 'Network error'));
+      if (!silent) toast.error('Sync failed: ' + formatUserError(err, 'Network error'));
     } finally {
       syncInFlightRef.current = false;
       if (isMountedRef.current) setIsSyncingNav(false);

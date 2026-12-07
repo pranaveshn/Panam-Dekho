@@ -4,6 +4,7 @@ import { BrandLogo } from '../layout/BrandLogo';
 import { NeoButton } from '../ui/NeoButton';
 import { NeoInput } from '../ui/NeoInput';
 import { Shield, Sparkles, Lock, CheckCircle2, Zap } from 'lucide-react';
+import { formatUserError } from '../../utils/errorUtils';
 
 interface AuthScreenProps { }
 
@@ -24,7 +25,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
       await signIn('google');
     } catch (err: any) {
       console.error('Google Sign In Error:', err);
-      setError(err?.message || 'Google Sign-In failed. Please check your connection.');
+      setError(formatUserError(err, 'Google Sign-In failed. Please check your connection.'));
       setLoading(false);
     }
   };
@@ -41,7 +42,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
         flow: authMode,
       });
     } catch (err: any) {
-      setError(err.message || 'Authentication failed. Please check your credentials.');
+      setError(formatUserError(err, 'Authentication failed. Please check your credentials.'));
       setLoading(false);
     }
   };

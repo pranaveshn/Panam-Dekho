@@ -25,6 +25,7 @@ import { PrivacyProvider, usePrivacy } from './context/PrivacyContext';
 import { NoInternetScreen } from './components/ui/NoInternetScreen';
 import { ToastProvider } from './components/ui/ToastProvider';
 import { toast } from 'sonner';
+import { formatUserError } from './utils/errorUtils';
 
 // Layout & Components
 import { Header } from './components/layout/Header';
@@ -301,7 +302,7 @@ export function AppContent() {
         toast.success('Transaction added');
       }
     } catch (err: any) {
-      toast.error(err?.message || 'Failed to save transaction');
+      toast.error(formatUserError(err, 'Failed to save transaction'));
       return;
     }
 
@@ -359,7 +360,7 @@ export function AppContent() {
       await removeTransactionMutation({ id: id as any });
       toast.success('Transaction deleted');
     } catch (err: any) {
-      toast.error(err?.message || 'Failed to delete transaction');
+      toast.error(formatUserError(err, 'Failed to delete transaction'));
     }
   };
 
@@ -388,7 +389,7 @@ export function AppContent() {
         toast.success('Account created');
       }
     } catch (err: any) {
-      toast.error(err?.message || 'Failed to save account');
+      toast.error(formatUserError(err, 'Failed to save account'));
     }
   };
 
@@ -398,7 +399,7 @@ export function AppContent() {
       await removeWalletMutation({ id: id as any });
       toast.success('Account deleted');
     } catch (err: any) {
-      toast.error(err?.message || 'Failed to delete account');
+      toast.error(formatUserError(err, 'Failed to delete account'));
     }
   };
 
@@ -420,7 +421,7 @@ export function AppContent() {
       });
       toast.success('Transfer complete');
     } catch (err: any) {
-      toast.error(err?.message || 'Failed to transfer funds');
+      toast.error(formatUserError(err, 'Failed to transfer funds'));
     }
   };
 
@@ -451,7 +452,7 @@ export function AppContent() {
         toast.success('Budget created');
       }
     } catch (err: any) {
-      toast.error(err?.message || 'Failed to save budget');
+      toast.error(formatUserError(err, 'Failed to save budget'));
     }
   };
 
@@ -461,7 +462,7 @@ export function AppContent() {
       await topUpBudgetMutation({ id: id as any, topUpAmount, walletId: walletId as any });
       toast.success('Budget topped up');
     } catch (err: any) {
-      toast.error(err?.message || 'Failed to top up budget');
+      toast.error(formatUserError(err, 'Failed to top up budget'));
     }
   };
 
@@ -471,7 +472,7 @@ export function AppContent() {
       await removeBudgetMutation({ id: id as any });
       toast.success('Budget deleted');
     } catch (err: any) {
-      toast.error(err?.message || 'Failed to delete budget');
+      toast.error(formatUserError(err, 'Failed to delete budget'));
     }
   };
 
@@ -486,7 +487,7 @@ export function AppContent() {
       await createCategoryMutation(data);
       toast.success('Category created');
     } catch (err: any) {
-      toast.error(err?.message || 'Failed to create category');
+      toast.error(formatUserError(err, 'Failed to create category'));
     }
   };
 
@@ -508,7 +509,7 @@ export function AppContent() {
       });
       toast.success('Category updated');
     } catch (err: any) {
-      toast.error(err?.message || 'Failed to update category');
+      toast.error(formatUserError(err, 'Failed to update category'));
     }
   };
 
@@ -518,7 +519,7 @@ export function AppContent() {
       await removeCategoryMutation({ id: id as any, reassignTo });
       toast.success('Category deleted');
     } catch (err: any) {
-      toast.error(err?.message || 'Failed to delete category');
+      toast.error(formatUserError(err, 'Failed to delete category'));
     }
   };
 
@@ -571,7 +572,7 @@ export function AppContent() {
       });
       toast.success(`Updated broker to "${toBroker || 'None'}" for ${res.count} holding(s)!`);
     } catch (err: any) {
-      toast.error(err?.message || 'Failed to update broker');
+      toast.error(formatUserError(err, 'Failed to update broker'));
     }
   };
 

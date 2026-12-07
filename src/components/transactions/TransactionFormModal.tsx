@@ -5,6 +5,7 @@ import { NeoInput } from '../ui/NeoInput';
 import { Transaction, TransactionType, Category, Wallet } from '../../types';
 import { ArrowDownLeft, ArrowUpRight, ArrowLeftRight, Calendar, Tag, FileText, Wallet as WalletIcon, Plus, Calculator, Delete } from 'lucide-react';
 import { CategoryFormModal } from '../categories/CategoryFormModal';
+import { formatUserError } from '../../utils/errorUtils';
 import { formatCurrency } from '../../context/PrivacyContext';
 
 /**
@@ -249,7 +250,7 @@ export const TransactionFormModal: React.FC<TransactionFormModalProps> = ({
       onClose();
     } catch (err: any) {
       setIsSubmitting(false);
-      setError(err?.message || 'Failed to save transaction. Please try again.');
+      setError(formatUserError(err, 'Failed to save transaction. Please try again.'));
     }
   };
 

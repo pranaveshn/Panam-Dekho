@@ -11,6 +11,7 @@ import {
 } from './CategoryIcon';
 import { Sparkles, Palette, Tag, Check, Search } from 'lucide-react';
 import { clsx } from 'clsx';
+import { formatUserError } from '../../utils/errorUtils';
 
 interface CategoryFormModalProps {
   isOpen: boolean;
@@ -97,7 +98,7 @@ export const CategoryFormModal: React.FC<CategoryFormModalProps> = ({
       onClose();
     } catch (err: any) {
       setIsSubmitting(false);
-      setError(err?.message || 'Failed to save category. Please try again.');
+      setError(formatUserError(err, 'Failed to save category. Please try again.'));
     }
   };
 

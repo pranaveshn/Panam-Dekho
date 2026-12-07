@@ -5,6 +5,7 @@ import { NeoInput } from '../ui/NeoInput';
 import { Wallet, WalletType } from '../../types';
 import { getWalletIcon, getWalletTypeLabel } from './WalletCard';
 import { DollarSign, Tag, Palette, Star, FileText } from 'lucide-react';
+import { formatUserError } from '../../utils/errorUtils';
 
 interface WalletModalProps {
   isOpen: boolean;
@@ -123,7 +124,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
       onClose();
     } catch (err: any) {
       setIsSubmitting(false);
-      setError(err?.message || 'Failed to save wallet');
+      setError(formatUserError(err, 'Failed to save wallet'));
     }
   };
 

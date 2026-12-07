@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Lock, Delete, ShieldAlert, LogOut, HelpCircle, RefreshCw, RotateCcw } from 'lucide-react';
 import { usePinLock } from '../../context/PinLockContext';
+import { formatUserError } from '../../utils/errorUtils';
 import { BrandLogo } from '../layout/BrandLogo';
 import { NeoButton } from '../ui/NeoButton';
 import { useAuthActions } from '@convex-dev/auth/react';
@@ -119,7 +120,7 @@ export const PinLockScreen: React.FC = () => {
         .catch((err) => {
           verifyingRef.current = false;
           setIsVerifying(false);
-          setErrorMsg(err.message || 'Verification failed');
+          setErrorMsg(formatUserError(err, 'Verification failed'));
         });
     }
   }, [pin, targetLength, unlockWithPin]);

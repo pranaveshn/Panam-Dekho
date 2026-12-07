@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from "react";
 import { useQuery, useMutation } from "convex/react";
 import { api } from "../../convex/_generated/api";
+import { formatUserError } from "../utils/errorUtils";
 
 interface PinLockContextType {
   isLocked: boolean;
@@ -306,7 +307,7 @@ export const PinLockProvider: React.FC<{ children: ReactNode }> = ({ children })
       }
       return { success: false, message: "Invalid PIN" };
     } catch (err: any) {
-      return { success: false, message: err.message || "Failed to verify PIN" };
+      return { success: false, message: formatUserError(err, "Failed to verify PIN") };
     }
   };
 
@@ -323,7 +324,7 @@ export const PinLockProvider: React.FC<{ children: ReactNode }> = ({ children })
       return { success: true };
     } catch (err: any) {
       console.error("Failed to enable PIN", err);
-      return { success: false, message: err?.message || "Failed to save the PIN " };
+      return { success: false, message: formatUserError(err, "Failed to save the PIN") };
     }
   };
 
@@ -336,7 +337,7 @@ export const PinLockProvider: React.FC<{ children: ReactNode }> = ({ children })
       return { success: true };
     } catch (err: any) {
       console.error("Failed to disable PIN", err);
-      return { success: false, message: err?.message || "Incorrect current PIN" };
+      return { success: false, message: formatUserError(err, "Incorrect current PIN") };
     }
   };
 

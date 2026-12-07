@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { NeoModal } from '../ui/NeoModal';
 import { NeoButton } from '../ui/NeoButton';
+import { formatUserError } from '../../utils/errorUtils';
 import {
   extractRawGrid,
   parseInvestmentFile,
@@ -863,7 +864,7 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
         setIsPasswordPrompt(true);
         setPasswordError(err?.isIncorrectPassword ? 'Incorrect password. Try PAN in uppercase or DOB.' : '');
       } else {
-        setError(err?.message || 'Failed to read file. Please try pasting the table rows directly.');
+        setError(formatUserError(err, 'Failed to read file. Please try pasting the table rows directly.'));
       }
     }
   };
@@ -999,7 +1000,7 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
             : 'Password required to unlock this statement.'
         );
       } else {
-        setPasswordError(err?.message || 'Failed to decrypt and parse PDF.');
+        setPasswordError(formatUserError(err, 'Failed to decrypt and parse PDF.'));
       }
     }
   };
@@ -1036,7 +1037,7 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
       setError('');
       enrichHoldingsWithLivePrices(finalHoldings);
     } catch (err: any) {
-      setError(err?.message || 'Failed to parse pasted text.');
+      setError(formatUserError(err, 'Failed to parse pasted text.'));
     }
   };
 
@@ -1200,7 +1201,7 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
       const res = await undoBatchMutation({ batchId: batchId as any });
       toast.success(`Rolled back import batch (${res.removedCount} items removed).`);
     } catch (err: any) {
-      toast.error(err?.message || 'Failed to undo import.');
+      toast.error(formatUserError(err, 'Failed to undo import.'));
     }
   };
 
@@ -1436,7 +1437,7 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
       onClose();
     } catch (err: any) {
       setIsImporting(false);
-      setError(err?.message || 'Failed to import holdings.');
+      setError(formatUserError(err, 'Failed to import holdings.'));
     }
   };
 
