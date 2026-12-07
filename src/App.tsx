@@ -195,27 +195,41 @@ export function AppContent() {
       }
 
       const activeTag = (document.activeElement?.tagName || '').toLowerCase();
-      if (activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select') {
+      if (
+        activeTag === 'input' ||
+        activeTag === 'textarea' ||
+        activeTag === 'select' ||
+        (document.activeElement as HTMLElement | null)?.isContentEditable
+      ) {
         return;
       }
 
-      if (e.key === 'n' || e.key === 'N') {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.key === 'e' || e.key === 'E') {
         e.preventDefault();
         handleOpenTransactionModal('expense');
+      } else if (e.key === 't' || e.key === 'T') {
+        e.preventDefault();
+        handleOpenTransactionModal('transfer');
       } else if (e.key === 'b' || e.key === 'B') {
         e.preventDefault();
         setEditingBudget(null);
         setIsBudgetModalOpen(true);
       } else if (e.key === 'i' || e.key === 'I') {
         e.preventDefault();
-        setEditingInvestment(null);
-        setIsInvestmentModalOpen(true);
+        if (activeTab === 'investments') {
+          setEditingInvestment(null);
+          setIsInvestmentModalOpen(true);
+        } else {
+          handleOpenTransactionModal('income');
+        }
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isAuthenticated, isLocked]);
+  }, [isAuthenticated, isLocked, activeTab, handleOpenTransactionModal]);
 
   // --- DIRECT CLOUD DATA RESOLUTION (Zero Offline Storage) ---
   const transactions: Transaction[] = cloudTransactions ?? [];

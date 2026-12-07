@@ -4899,6 +4899,57 @@ async function getOrFetchStockPriceWithCache(
   return null;
 }
 
+/**
+ * Crypto Price Gateway with 35-second persistent cache (crypto markets trade 24/7).
+ */
+async function getOrFetchCryptoPriceWithCache(
+  ctx: any,
+  name: string,
+  options?: { force?: boolean; knownTicker?: string }
+): Promise<{ price: number; prevClose?: number; symbol?: string; isCached?: boolean } | null> {
+  const rawKey = (options?.knownTicker || name || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  const searchKey = `__crypto_${rawKey || "unknown"}__`;
+  const now = Date.now();
+  const CRYPTO_CACHE_TTL_MS = 35 * 1000;
+
+  const cached: any = await ctx.runQuery(internal.investments.internalGetCachedStockPrice, {
+    symbol: options?.knownTicker?.trim().toUpperCase(),
+    searchKey,
+  });
+
+  if (!options?.force && cached && cached.price > 0 && now - cached.lastFetchedAt < CRYPTO_CACHE_TTL_MS) {
+    return {
+      price: cached.price,
+      prevClose: cached.prevClose,
+      symbol: cached.symbol,
+      isCached: true,
+    };
+  }
+
+  const cry = await fetchCryptoPrice(name, options?.knownTicker);
+  if (cry && cry.price > 0) {
+    await ctx.runMutation(internal.investments.internalUpsertStockPriceCache, {
+      symbol: cry.symbol || (options?.knownTicker || name).trim().toUpperCase(),
+      name,
+      price: cry.price,
+      prevClose: cry.prevClose,
+      searchKey,
+    });
+    return { ...cry, isCached: false };
+  }
+
+  if (cached && cached.price > 0) {
+    return {
+      price: cached.price,
+      prevClose: cached.prevClose,
+      symbol: cached.symbol,
+      isCached: true,
+    };
+  }
+
+  return null;
+}
+
 async function runSyncLiveMarketPrices(
   ctx: any,
   args: {
@@ -5096,7 +5147,10 @@ async function runSyncLiveMarketPrices(
                 }
               }
             } else if (task.assetType === "crypto") {
-              const cry = await fetchCryptoPrice(task.name, resolvedTicker);
+              const cry = await getOrFetchCryptoPriceWithCache(ctx, task.name, {
+                force: args.force,
+                knownTicker: resolvedTicker,
+              });
               if (cry && cry.price > 0) {
                 livePrice = cry.price;
                 if (cry.symbol && !resolvedTicker) resolvedTicker = cry.symbol;
@@ -5523,7 +5577,7 @@ export const fetchLivePrice = action({
     }
 
     if (assetType === "crypto") {
-      return await fetchCryptoPrice(name, ticker);
+      return await getOrFetchCryptoPriceWithCache(ctx, name, { force, knownTicker: ticker });
     }
 
     if (assetType === "gold") {
@@ -5706,7 +5760,10 @@ export const fetchBatchLivePrices = action({
               }
               // STRICT: Never fall back to stock prices for mutual funds!
             } else if (assetType === "crypto") {
-              res = await fetchCryptoPrice(name, ticker);
+              res = await getOrFetchCryptoPriceWithCache(ctx, name, {
+                force: args.force,
+                knownTicker: ticker,
+              });
             } else if (assetType === "gold") {
               res = await resolveGoldAssetPrice(ctx, {
                 name,

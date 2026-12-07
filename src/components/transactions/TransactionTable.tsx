@@ -41,6 +41,23 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
   // Map category colors
   const categoryColorMap = new Map(categories.map((c) => [c.name, c.color]));
 
+  // Categories matching the selected type filter
+  const visibleCategories =
+    typeFilter === 'all'
+      ? categories
+      : categories.filter((c) => c.type === typeFilter);
+
+  const handleTypeFilterChange = (nextType: 'all' | TransactionType) => {
+    setTypeFilter(nextType);
+    if (
+      nextType !== 'all' &&
+      categoryFilter !== 'all' &&
+      !categories.some((c) => c.name === categoryFilter && c.type === nextType)
+    ) {
+      setCategoryFilter('all');
+    }
+  };
+
   // Filtering
   const filtered = transactions.filter((tx) => {
     if (typeFilter !== 'all' && tx.type !== typeFilter) return false;
@@ -118,7 +135,7 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
           {/* Type Filter */}
           <select
             value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value as any)}
+            onChange={(e) => handleTypeFilterChange(e.target.value as 'all' | TransactionType)}
             className="neo-input py-2 px-2.5 text-xs font-black uppercase bg-white cursor-pointer w-full sm:w-auto"
           >
             <option value="all">All Types</option>
@@ -133,7 +150,7 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
             className="neo-input py-2 px-2.5 text-xs font-black uppercase bg-white cursor-pointer w-full sm:w-auto"
           >
             <option value="all">All Categories</option>
-            {categories.map((c) => (
+            {visibleCategories.map((c) => (
               <option key={c.name} value={c.name}>
                 {c.name}
               </option>

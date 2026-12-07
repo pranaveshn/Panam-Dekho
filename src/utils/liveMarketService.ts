@@ -1095,6 +1095,8 @@ interface ClientStockCacheEntry {
 }
 
 const clientStockPriceCache = new Map<string, ClientStockCacheEntry>();
+const clientCryptoPriceCache = new Map<string, ClientStockCacheEntry>();
+const CLIENT_CRYPTO_CACHE_TTL_MS = 35 * 1000;
 
 export function scoreStockEtfCandidate(
   cand: any,
@@ -1722,6 +1724,35 @@ const STATIC_CRYPTO_MAP: Record<string, { symbol: string; coinId: string }> = {
  * Zero API keys required, 100% free and open live feed.
  */
 export async function fetchLiveCryptoPrice(
+  nameOrSymbol: string
+): Promise<{ price: number; prevClose?: number; symbol?: string } | null> {
+  const cacheKey = (nameOrSymbol || '').trim().toUpperCase();
+  if (!cacheKey) return null;
+
+  const now = Date.now();
+  const cached = clientCryptoPriceCache.get(cacheKey);
+  if (cached && cached.price > 0 && now - cached.timestamp < CLIENT_CRYPTO_CACHE_TTL_MS) {
+    return { price: cached.price, prevClose: cached.prevClose, symbol: cached.symbol };
+  }
+
+  const fresh = await fetchLiveCryptoPriceUncached(nameOrSymbol);
+  if (fresh && fresh.price > 0) {
+    const entry: ClientStockCacheEntry = { ...fresh, timestamp: Date.now() };
+    clientCryptoPriceCache.set(cacheKey, entry);
+    if (fresh.symbol) {
+      clientCryptoPriceCache.set(fresh.symbol.toUpperCase(), entry);
+    }
+    return fresh;
+  }
+
+  if (cached && cached.price > 0) {
+    return { price: cached.price, prevClose: cached.prevClose, symbol: cached.symbol };
+  }
+
+  return null;
+}
+
+async function fetchLiveCryptoPriceUncached(
   nameOrSymbol: string
 ): Promise<{ price: number; prevClose?: number; symbol?: string } | null> {
   const COMMON_CRYPTO_TYPOS: Record<string, string> = {

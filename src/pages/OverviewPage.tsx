@@ -531,13 +531,16 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         </div>
         <div className="flex items-center gap-4 text-[11px] font-mono">
           <span className="flex items-center gap-1">
-            <kbd className="px-1.5 py-0.5 bg-neutral-100 border border-[#121212] font-black">N</kbd> New Transaction
+            <kbd className="px-1.5 py-0.5 bg-neutral-100 border border-[#121212] font-black">E</kbd> New Expense
+          </span>
+          <span className="flex items-center gap-1">
+            <kbd className="px-1.5 py-0.5 bg-neutral-100 border border-[#121212] font-black">I</kbd> New Income
+          </span>
+          <span className="flex items-center gap-1">
+            <kbd className="px-1.5 py-0.5 bg-neutral-100 border border-[#121212] font-black">T</kbd> Transfer
           </span>
           <span className="flex items-center gap-1">
             <kbd className="px-1.5 py-0.5 bg-neutral-100 border border-[#121212] font-black">B</kbd> New Budget
-          </span>
-          <span className="flex items-center gap-1">
-            <kbd className="px-1.5 py-0.5 bg-neutral-100 border border-[#121212] font-black">I</kbd> Add Investment
           </span>
         </div>
       </div>
