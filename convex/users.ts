@@ -1,4 +1,4 @@
-import { query, mutation } from "./_generated/server";
+import { query, mutation, internalMutation } from "./_generated/server";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 
@@ -261,5 +261,92 @@ export const updateSettings = mutation({
     }
 
     return { success: true };
+  },
+});
+
+/**
+ * Internal-only cleanup mutation to purge a test user and all associated records.
+ */
+export const internalPurgeUserByEmail = internalMutation({
+  args: {
+    email: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const targetEmail = args.email.trim().toLowerCase();
+    const allUsers = await ctx.db.query("users").collect();
+    const matches = allUsers.filter((u) => (u.email || "").trim().toLowerCase() === targetEmail);
+    if (matches.length === 0) {
+      return { deletedUsers: 0, counts: {} };
+    }
+
+    const counts: Record<string, number> = {};
+    const inc = (table: string, n = 1) => {
+      counts[table] = (counts[table] || 0) + n;
+    };
+
+    const userTables = [
+      "wallets",
+      "transactions",
+      "budgets",
+      "investments",
+      "importBatches",
+      "categories",
+      "userSecurity",
+      "userSettings",
+    ] as const;
+
+    for (const user of matches) {
+      const userId = user._id;
+
+      for (const table of userTables) {
+        const rows = await ctx.db
+          .query(table)
+          .withIndex("by_user", (q) => q.eq("userId", userId))
+          .collect();
+        for (const row of rows) {
+          await ctx.db.delete(row._id);
+          inc(table);
+        }
+      }
+
+      const sessions = await ctx.db
+        .query("authSessions")
+        .withIndex("userId", (q) => q.eq("userId", userId))
+        .collect();
+      for (const session of sessions) {
+        const refreshTokens = await ctx.db
+          .query("authRefreshTokens")
+          .withIndex("sessionId", (q) => q.eq("sessionId", session._id))
+          .collect();
+        for (const rt of refreshTokens) {
+          await ctx.db.delete(rt._id);
+          inc("authRefreshTokens");
+        }
+        await ctx.db.delete(session._id);
+        inc("authSessions");
+      }
+
+      const accounts = await ctx.db
+        .query("authAccounts")
+        .withIndex("userIdAndProvider", (q) => q.eq("userId", userId))
+        .collect();
+      for (const acc of accounts) {
+        const codes = await ctx.db
+          .query("authVerificationCodes")
+          .withIndex("accountId", (q) => q.eq("accountId", acc._id))
+          .collect();
+        for (const code of codes) {
+          await ctx.db.delete(code._id);
+          inc("authVerificationCodes");
+        }
+        await ctx.db.delete(acc._id);
+        inc("authAccounts");
+      }
+
+      await ctx.db.delete(userId);
+      inc("users");
+    }
+
+    return { deletedUsers: matches.length, counts };
   },
 });

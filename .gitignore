@@ -45,7 +45,7 @@ strix_runs/
 .archify/
 replica/
 scratch/
-
+AUDIT_REPORT.md
 # Test fixtures and scripts
 parser-tests/
 

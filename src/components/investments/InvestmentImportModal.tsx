@@ -761,7 +761,7 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
     await Promise.all(
       distinctNonInr.map(async (ccy) => {
         const r = await fetchLiveFxRateToInr(ccy);
-        rateMap.set(ccy, r > 0 ? r : 1);
+        rateMap.set(ccy, r && r > 0 ? r : 1);
       })
     );
 

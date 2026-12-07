@@ -25,7 +25,16 @@ if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
  */
 export function parseNavDate(dateStr: string): Date | null {
   if (!dateStr) return null;
-  const parts = dateStr.trim().split(/[-/]/);
+  const trimmed = dateStr.trim();
+  // Handle ISO YYYY-MM-DD / YYYY/MM/DD first
+  if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(trimmed)) {
+    const [yStr, mStr, dStr] = trimmed.split(/[-/]/);
+    const y = parseInt(yStr, 10);
+    const m = parseInt(mStr, 10) - 1;
+    const d = parseInt(dStr, 10);
+    if (!isNaN(d) && !isNaN(m) && !isNaN(y)) return new Date(y, m, d);
+  }
+  const parts = trimmed.split(/[-/]/);
   if (parts.length === 3) {
     const d = parseInt(parts[0], 10);
     let m: number;
@@ -44,7 +53,7 @@ export function parseNavDate(dateStr: string): Date | null {
       return new Date(y, m, d);
     }
   }
-  const f = new Date(dateStr);
+  const f = new Date(trimmed);
   return isNaN(f.getTime()) ? null : f;
 }
 
@@ -519,7 +528,7 @@ export async function fetchAmfiNav(
   knownIsin?: string,
   statementPrice?: number
 ): Promise<{ nav: number; date: string; schemeName: string; schemeCode?: number; prevNav?: number; isin?: string } | null> {
-  const normKey = fundName.toLowerCase().trim();
+  const normKey = `${fundName.toLowerCase().trim()}|${knownSchemeCode || ''}|${(knownIsin || '').toUpperCase()}`;
 
   // 1. Check in-memory cache (valid for 10 minutes)
   const cached = navCache.get(normKey);
@@ -715,6 +724,9 @@ export async function fetchAmfiNav(
 
         // Date validation: reject only truly dead schemes (> 60 days inactive)
         const navDate = parseNavDate(latest.date);
+        if (navDate && Date.now() - navDate.getTime() > 60 * 24 * 60 * 60 * 1000) {
+          continue;
+        }
         // Strict sanity check against statement price to prevent candidate drift / wrong fund selection
         if (statementPrice && statementPrice > 0) {
           const ratio = navNum / statementPrice;
@@ -843,7 +855,7 @@ async function fetchYahooSearch(query: string, quotesCount = 5): Promise<any[] |
   return null;
 }
 
-function parseYahooQuoteMeta(meta: any): { price: number; prevClose?: number } | null {
+function parseYahooQuoteMeta(meta: any): { price: number; prevClose?: number; currency?: string } | null {
   if (!meta || typeof meta.regularMarketPrice !== 'number' || meta.regularMarketPrice <= 0) return null;
   const change =
     typeof meta.fulldayChange === 'number'
@@ -852,7 +864,163 @@ function parseYahooQuoteMeta(meta: any): { price: number; prevClose?: number } |
       ? meta.regularMarketChange
       : undefined;
   const prevClose = change !== undefined ? meta.regularMarketPrice - change : meta.previousClose || meta.chartPreviousClose;
-  return { price: meta.regularMarketPrice, prevClose: typeof prevClose === 'number' ? prevClose : undefined };
+  return {
+    price: meta.regularMarketPrice,
+    prevClose: typeof prevClose === 'number' ? prevClose : undefined,
+    currency: typeof meta.currency === 'string' ? meta.currency : undefined,
+  };
+}
+
+const CLIENT_HOLIDAY_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+let clientIndianHolidayCache: { dates: Set<string>; year: number; fetchedAt: number } | null = null;
+let clientIndianHolidayInFlight: Promise<Set<string>> | null = null;
+const clientGlobalHolidayCache = new Map<string, { dates: Set<string>; fetchedAt: number }>();
+const clientGlobalHolidayInFlight = new Map<string, Promise<Set<string>>>();
+
+export async function ensureClientIndianHolidaysLoaded(): Promise<Set<string>> {
+  const now = Date.now();
+  const istYear = Number(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric' }).format(now));
+  if (clientIndianHolidayCache && clientIndianHolidayCache.year === istYear && now - clientIndianHolidayCache.fetchedAt < CLIENT_HOLIDAY_CACHE_TTL_MS) {
+    return clientIndianHolidayCache.dates;
+  }
+  if (clientIndianHolidayInFlight) return clientIndianHolidayInFlight;
+  clientIndianHolidayInFlight = (async () => {
+    try {
+      const res = await fetch('https://api.upstox.com/v2/market/holidays', {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (res.ok) {
+        const json: any = await res.json();
+        const dates = new Set<string>();
+        for (const item of json?.data || []) {
+          const closed: string[] = Array.isArray(item?.closed_exchanges) ? item.closed_exchanges : [];
+          if (item?.date && item?.holiday_type === 'TRADING_HOLIDAY' && (closed.includes('NSE') || closed.includes('BSE'))) {
+            dates.add(String(item.date).trim());
+          }
+        }
+        clientIndianHolidayCache = { dates, year: istYear, fetchedAt: Date.now() };
+        return dates;
+      }
+    } catch {}
+    return clientIndianHolidayCache?.dates ?? new Set<string>();
+  })().finally(() => {
+    clientIndianHolidayInFlight = null;
+  });
+  return clientIndianHolidayInFlight;
+}
+
+async function ensureClientCountryHolidaysLoaded(countryCode: string, year: number): Promise<Set<string>> {
+  const cacheKey = `${countryCode.toUpperCase()}_${year}`;
+  const now = Date.now();
+  const existing = clientGlobalHolidayCache.get(cacheKey);
+  if (existing && now - existing.fetchedAt < CLIENT_HOLIDAY_CACHE_TTL_MS) {
+    return existing.dates;
+  }
+  const inFlight = clientGlobalHolidayInFlight.get(cacheKey);
+  if (inFlight) return inFlight;
+  const req = (async () => {
+    try {
+      const res = await fetch(`https://date.nager.at/api/v3/PublicHolidays/${year}/${encodeURIComponent(countryCode)}`, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (res.ok) {
+        const list: any[] = await res.json();
+        const dates = new Set<string>();
+        for (const item of list || []) {
+          const types: string[] = Array.isArray(item?.types) ? item.types : [];
+          if (item?.date && item?.global !== false && (types.includes('Public') || types.includes('Bank') || types.length === 0)) {
+            dates.add(String(item.date).trim());
+          }
+        }
+        clientGlobalHolidayCache.set(cacheKey, { dates, fetchedAt: Date.now() });
+        return dates;
+      }
+    } catch {}
+    return existing?.dates ?? new Set<string>();
+  })().finally(() => {
+    clientGlobalHolidayInFlight.delete(cacheKey);
+  });
+  clientGlobalHolidayInFlight.set(cacheKey, req);
+  return req;
+}
+
+function getClientGlobalExchangeSchedule(symbolOrTicker?: string): { timeZone: string; openMin: number; closeMin: number; countryCode: string } {
+  const s = (symbolOrTicker || '').trim().toUpperCase();
+  if (s.endsWith('.L')) return { timeZone: 'Europe/London', openMin: 480, closeMin: 990, countryCode: 'GB' };
+  if (s.endsWith('.DE') || s.endsWith('.F')) return { timeZone: 'Europe/Berlin', openMin: 540, closeMin: 1050, countryCode: 'DE' };
+  if (s.endsWith('.PA') || s.endsWith('.AS') || s.endsWith('.BR')) return { timeZone: 'Europe/Paris', openMin: 540, closeMin: 1050, countryCode: 'FR' };
+  if (s.endsWith('.SW')) return { timeZone: 'Europe/Zurich', openMin: 540, closeMin: 1050, countryCode: 'CH' };
+  if (s.endsWith('.T')) return { timeZone: 'Asia/Tokyo', openMin: 540, closeMin: 930, countryCode: 'JP' };
+  if (s.endsWith('.HK')) return { timeZone: 'Asia/Hong_Kong', openMin: 570, closeMin: 960, countryCode: 'HK' };
+  if (s.endsWith('.TO') || s.endsWith('.V')) return { timeZone: 'America/Toronto', openMin: 570, closeMin: 960, countryCode: 'CA' };
+  if (s.endsWith('.AX')) return { timeZone: 'Australia/Sydney', openMin: 600, closeMin: 960, countryCode: 'AU' };
+  if (s.endsWith('.SI')) return { timeZone: 'Asia/Singapore', openMin: 540, closeMin: 1020, countryCode: 'SG' };
+  return { timeZone: 'America/New_York', openMin: 570, closeMin: 960, countryCode: 'US' };
+}
+
+export function isClientGlobalEquity(name: string, ticker?: string, isin?: string, cachedSymbol?: string): boolean {
+  const sym = (ticker || cachedSymbol || '').trim().toUpperCase();
+  if (sym) {
+    if (sym.endsWith('.NS') || sym.endsWith('.BO')) return false;
+    if (sym.includes('.')) return true;
+  }
+  if (isin) {
+    const upIsin = isin.trim().toUpperCase();
+    if (upIsin.startsWith('INE') || upIsin.startsWith('INF') || upIsin.startsWith('IN0')) return false;
+    if (/^[A-Z]{2}[A-Z0-9]{10}$/.test(upIsin) && !upIsin.startsWith('IN')) return true;
+  }
+  if (sym && /^[A-Z0-9\-]{1,10}$/.test(sym) && !/^\d{5,6}$/.test(sym)) return true;
+  const cleanName = (name || '').trim().toUpperCase();
+  if (cleanName.endsWith('.NS') || cleanName.endsWith('.BO')) return false;
+  if (/\.(L|DE|F|PA|AS|SW|T|HK|TO|AX|SI)$/i.test(cleanName)) return true;
+  return false;
+}
+
+function getClientZonedParts(date: Date, timeZone: string): { year: number; dayOfWeek: number; minutes: number; dateStr: string } {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    weekday: 'short',
+    hour12: false,
+  }).formatToParts(date);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
+  const year = Number(get('year'));
+  const month = Number(get('month'));
+  const day = Number(get('day'));
+  const hour = Number(get('hour')) % 24;
+  const minute = Number(get('minute'));
+  const wdMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  const dayOfWeek = wdMap[get('weekday')] ?? date.getUTCDay();
+  const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  return { year, dayOfWeek, minutes: hour * 60 + minute, dateStr };
+}
+
+export async function getClientGlobalMarketStatusAndCloseMs(symbolOrTicker?: string): Promise<{ isOpen: boolean; latestCloseTimeMs: number }> {
+  const sched = getClientGlobalExchangeSchedule(symbolOrTicker);
+  const now = new Date();
+  const zp = getClientZonedParts(now, sched.timeZone);
+  const holidays = await ensureClientCountryHolidaysLoaded(sched.countryCode, zp.year);
+  const isOpen = zp.dayOfWeek !== 0 && zp.dayOfWeek !== 6 && !holidays.has(zp.dateStr) && zp.minutes >= sched.openMin && zp.minutes <= sched.closeMin;
+
+  let probe = new Date(now);
+  if (zp.minutes < sched.closeMin) probe = new Date(probe.getTime() - 24 * 60 * 60 * 1000);
+  let latestCloseTimeMs = 0;
+  for (let i = 0; i < 14; i++) {
+    const p = getClientZonedParts(probe, sched.timeZone);
+    const pHolidays = p.year === zp.year ? holidays : await ensureClientCountryHolidaysLoaded(sched.countryCode, p.year);
+    if (p.dayOfWeek !== 0 && p.dayOfWeek !== 6 && !pHolidays.has(p.dateStr)) {
+      latestCloseTimeMs = Math.floor((probe.getTime() + (sched.closeMin - p.minutes) * 60 * 1000) / 60000) * 60000;
+      break;
+    }
+    probe = new Date(probe.getTime() - 24 * 60 * 60 * 1000);
+  }
+  return { isOpen, latestCloseTimeMs };
 }
 
 export function isIndianStockMarketOpen(): { isOpen: boolean; isNightNavWindow: boolean; reason: string } {
@@ -861,22 +1029,17 @@ export function isIndianStockMarketOpen(): { isOpen: boolean; isNightNavWindow: 
   const istDate = new Date(utcMs + 5.5 * 60 * 60 * 1000);
 
   const dayOfWeek = istDate.getDay(); // 0 = Sunday, 6 = Saturday
+  const currentMinutes = istDate.getHours() * 60 + istDate.getMinutes();
+  const isSaturdayEarlyMorning = dayOfWeek === 6 && currentMinutes <= 120;
   const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
 
   const m = String(istDate.getMonth() + 1).padStart(2, '0');
   const d = String(istDate.getDate()).padStart(2, '0');
-  const monthDay = `${m}-${d}`;
+  const istDateStr = `${istDate.getFullYear()}-${m}-${d}`;
 
-  const INDIAN_MARKET_HOLIDAYS = new Set([
-    '01-26', '03-08', '03-25', '03-29', '04-11', '04-14', '04-17',
-    '05-01', '06-17', '07-17', '08-15', '10-02', '10-12', '10-31',
-    '11-01', '11-15', '12-25'
-  ]);
-
-  const isHoliday = INDIAN_MARKET_HOLIDAYS.has(monthDay);
-  const currentMinutes = istDate.getHours() * 60 + istDate.getMinutes();
+  const isHoliday = clientIndianHolidayCache ? clientIndianHolidayCache.dates.has(istDateStr) : false;
   const isTradingSession = currentMinutes >= 555 && currentMinutes <= 930; // 09:15 to 15:30 IST
-  const isNightNavWindow = !isWeekend && !isHoliday && currentMinutes >= 1260; // 09:00 PM to 12:00 AM IST
+  const isNightNavWindow = (!isWeekend && !isHoliday && currentMinutes >= 1260) || isSaturdayEarlyMorning; // 09:00 PM - 12:00 AM IST + Sat 00:00-02:00 IST rollover
 
   const isOpen = !isWeekend && !isHoliday && isTradingSession;
   let reason = 'Market Open';
@@ -909,19 +1072,13 @@ export function getLatestMarketCloseTimeMs(customNow?: Date): number {
     target.setDate(target.getDate() - 1);
   }
 
-  const INDIAN_MARKET_HOLIDAYS = new Set([
-    '01-26', '03-08', '03-25', '03-29', '04-11', '04-14', '04-17',
-    '05-01', '06-17', '07-17', '08-15', '10-02', '10-12', '10-31',
-    '11-01', '11-15', '12-25'
-  ]);
-
   for (let i = 0; i < 14; i++) {
     const day = target.getDay();
     const m = String(target.getMonth() + 1).padStart(2, '0');
     const d = String(target.getDate()).padStart(2, '0');
-    const monthDay = `${m}-${d}`;
+    const dateStr = `${target.getFullYear()}-${m}-${d}`;
     const isWeekend = day === 0 || day === 6;
-    const isHoliday = INDIAN_MARKET_HOLIDAYS.has(monthDay);
+    const isHoliday = clientIndianHolidayCache ? clientIndianHolidayCache.dates.has(dateStr) : false;
     if (!isWeekend && !isHoliday) {
       return Date.UTC(target.getFullYear(), target.getMonth(), target.getDate(), 10, 0, 0);
     }
@@ -1023,23 +1180,34 @@ export async function fetchLiveStockPrice(
   knownTicker?: string,
   statementPrice?: number
 ): Promise<{ price: number; prevClose?: number; symbol?: string; isin?: string } | null> {
+  await ensureClientIndianHolidaysLoaded();
   const combined = `${nameOrSymbol} ${notes || ''}`;
   const isinMatch = knownIsin || combined.match(/\b(INE[A-Z0-9]{9})\b/i)?.[1]?.toUpperCase() || combined.match(/\b(IN[A-Z0-9]{10})\b/i)?.[1]?.toUpperCase();
   const clean = nameOrSymbol.trim().toUpperCase();
   const cacheKey = knownTicker || isinMatch || clean;
-  const market = isIndianStockMarketOpen();
   const cached = clientStockPriceCache.get(cacheKey) || clientStockPriceCache.get(clean);
   const now = Date.now();
-  const latestCloseTime = getLatestMarketCloseTimeMs();
+
+  const isGlobal = isClientGlobalEquity(nameOrSymbol, knownTicker, isinMatch, cached?.symbol);
+  let isMarketOpen = false;
+  let latestCloseTime = 0;
+
+  if (isGlobal) {
+    const gMkt = await getClientGlobalMarketStatusAndCloseMs(knownTicker || cached?.symbol || nameOrSymbol);
+    isMarketOpen = gMkt.isOpen;
+    latestCloseTime = gMkt.latestCloseTimeMs;
+  } else {
+    isMarketOpen = isIndianStockMarketOpen().isOpen;
+    latestCloseTime = getLatestMarketCloseTimeMs();
+  }
 
   // 1. Closed market: Prices do not change on weekends, holidays, or after-hours
-  // Cache valid only if recorded after latest trading session close (15:30 IST)
-  if (!market.isOpen && cached && cached.price > 0 && cached.timestamp >= latestCloseTime) {
+  if (!isMarketOpen && cached && cached.price > 0 && cached.timestamp >= latestCloseTime) {
     return { price: cached.price, prevClose: cached.prevClose, symbol: cached.symbol, isin: isinMatch };
   }
 
   // 2. Open market: Cache valid for 35 seconds to maintain accuracy and prevent API rate limits
-  if (market.isOpen && cached && cached.price > 0 && now - cached.timestamp < 35000) {
+  if (isMarketOpen && cached && cached.price > 0 && now - cached.timestamp < 35000) {
     return { price: cached.price, prevClose: cached.prevClose, symbol: cached.symbol, isin: isinMatch };
   }
 
@@ -1232,17 +1400,28 @@ export async function fetchLiveStockPrice(
     const meta = data?.chart?.result?.[0]?.meta;
     const parsed = meta ? parseYahooQuoteMeta(meta) : null;
     if (parsed && parsed.price > 0) {
+      let finalPrice = parsed.price;
+      let finalPrevClose = parsed.prevClose;
+      if (parsed.currency && parsed.currency !== 'INR') {
+        const fxRate = await fetchLiveFxRateToInr(parsed.currency);
+        if (!fxRate || fxRate <= 0) continue;
+        finalPrice = Math.round(finalPrice * fxRate * 100) / 100;
+        if (finalPrevClose !== undefined) {
+          finalPrevClose = Math.round(finalPrevClose * fxRate * 100) / 100;
+        }
+      }
       if (statementPrice && statementPrice > 0 && !isinMatch) {
-        const ratio = parsed.price / statementPrice;
+        const ratio = finalPrice / statementPrice;
         if (ratio < 0.35 || ratio > 2.85) {
           continue; // Excessive drift for unverified candidate, try next candidate
         }
       }
-      const result = { price: parsed.price, prevClose: parsed.prevClose, symbol: sym, isin: isinMatch };
-      clientStockPriceCache.set(cacheKey, { ...result, timestamp: Date.now() });
-      if (cacheKey !== clean) {
-        clientStockPriceCache.set(clean, { ...result, timestamp: Date.now() });
-      }
+      const result = { price: finalPrice, prevClose: finalPrevClose, symbol: sym, isin: isinMatch };
+      const cacheTs = Date.now();
+      clientStockPriceCache.set(cacheKey, { ...result, timestamp: cacheTs });
+      if (cacheKey !== clean) clientStockPriceCache.set(clean, { ...result, timestamp: cacheTs });
+      if (sym && sym !== cacheKey && sym !== clean) clientStockPriceCache.set(sym, { ...result, timestamp: cacheTs });
+      if (isinMatch && isinMatch !== cacheKey) clientStockPriceCache.set(isinMatch, { ...result, timestamp: cacheTs });
       return result;
     }
   }
@@ -1332,7 +1511,7 @@ async function getClientUsdFxTable(): Promise<Record<string, number> | null> {
   return clientUsdFxTable;
 }
 
-export async function fetchLiveFxRateToInr(currency: string): Promise<number> {
+export async function fetchLiveFxRateToInr(currency: string): Promise<number | null> {
   if (!currency) return 1;
   const raw = currency.trim();
   if (raw === 'INR') return 1;
@@ -1351,7 +1530,8 @@ export async function fetchLiveFxRateToInr(currency: string): Promise<number> {
   }
 
   if (norm === 'USD') {
-    return (await fetchLiveUsdInrRate()) / divisor;
+    const usd = await fetchLiveUsdInrRate();
+    return usd && usd > 0 ? usd / divisor : null;
   }
 
   const table = await getClientUsdFxTable();
@@ -1359,10 +1539,24 @@ export async function fetchLiveFxRateToInr(currency: string): Promise<number> {
     return (table.INR / table[norm]) / divisor;
   }
 
-  return 1;
+  try {
+    const res = await fetch(`https://api.frankfurter.app/latest?from=${encodeURIComponent(norm)}&to=INR`, {
+      signal: AbortSignal.timeout(3500),
+    });
+    if (res.ok) {
+      const data: any = await res.json();
+      const rate = data?.rates?.INR;
+      if (typeof rate === 'number' && rate > 0) {
+        return rate / divisor;
+      }
+    }
+  } catch {}
+
+  console.warn(`[FX] All live FX providers failed for ${norm}/INR`);
+  return null;
 }
 
-export async function fetchLiveUsdInrRate(): Promise<number> {
+export async function fetchLiveUsdInrRate(): Promise<number | null> {
   const now = Date.now();
   if (clientLastKnownLiveUsdInrRate !== null && now - clientLastUsdInrFetchedAt < 10 * 60 * 1000) {
     return clientLastKnownLiveUsdInrRate;
@@ -1411,13 +1605,29 @@ export async function fetchLiveUsdInrRate(): Promise<number> {
     }
   } catch {}
 
-  // 4. In-memory session cache: uses last verified live rate fetched from market
+  // 4. Quaternary (CORS-enabled): Frankfurter ECB
+  try {
+    const res = await fetch('https://api.frankfurter.app/latest?from=USD&to=INR', {
+      signal: AbortSignal.timeout(3500),
+    });
+    if (res.ok) {
+      const data: any = await res.json();
+      const rate = data?.rates?.INR;
+      if (typeof rate === 'number' && rate > 0) {
+        clientLastKnownLiveUsdInrRate = rate;
+        clientLastUsdInrFetchedAt = now;
+        return rate;
+      }
+    }
+  } catch {}
+
+  // 5. In-memory session cache: uses last verified live rate fetched from market
   if (clientLastKnownLiveUsdInrRate !== null && clientLastKnownLiveUsdInrRate > 0) {
     return clientLastKnownLiveUsdInrRate;
   }
 
-  // 5. Offline initial fallback
-  return 93.0;
+  console.warn('[FX] All live USD/INR providers failed');
+  return null;
 }
 
 function roundInrCryptoPrice(val: number): number {
@@ -1644,8 +1854,10 @@ export async function fetchLiveCryptoPrice(
           const usdPrice = parseFloat(cbJson?.data?.amount);
           if (!isNaN(usdPrice) && usdPrice > 0) {
             const usdInr = await fetchLiveUsdInrRate();
-            const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
-            if (inrPrice > 0) return { price: inrPrice, symbol: `${sym}-USD` };
+            if (usdInr && usdInr > 0) {
+              const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
+              if (inrPrice > 0) return { price: inrPrice, symbol: `${sym}-USD` };
+            }
           }
         }
       } catch {}
@@ -1679,10 +1891,12 @@ export async function fetchLiveCryptoPrice(
         const usdPrice = parseFloat(bData.lastPrice);
         if (!isNaN(usdPrice) && usdPrice > 0) {
           const usdInr = await fetchLiveUsdInrRate();
-          const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
-          const changePct = parseFloat(bData.priceChangePercent || '0');
-          const prevClose = changePct !== 0 ? roundInrCryptoPrice(inrPrice / (1 + changePct / 100)) : undefined;
-          if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: `${sym}USDT` };
+          if (usdInr && usdInr > 0) {
+            const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
+            const changePct = parseFloat(bData.priceChangePercent || '0');
+            const prevClose = changePct !== 0 ? roundInrCryptoPrice(inrPrice / (1 + changePct / 100)) : undefined;
+            if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: `${sym}USDT` };
+          }
         }
       }
     } catch {}
@@ -1716,9 +1930,11 @@ export async function fetchLiveCryptoPrice(
           const usdPrice = best.d[0];
           const changePct = best.d[1] || 0;
           const usdInr = await fetchLiveUsdInrRate();
-          const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
-          const prevClose = changePct !== 0 ? roundInrCryptoPrice(inrPrice / (1 + changePct / 100)) : undefined;
-          if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: best.s };
+          if (usdInr && usdInr > 0) {
+            const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
+            const prevClose = changePct !== 0 ? roundInrCryptoPrice(inrPrice / (1 + changePct / 100)) : undefined;
+            if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: best.s };
+          }
         }
       }
     } catch {}
@@ -1768,9 +1984,11 @@ export async function fetchLiveCryptoPrice(
       const parsed = meta ? parseYahooQuoteMeta(meta) : null;
       if (parsed && parsed.price > 0) {
         const usdInr = await fetchLiveUsdInrRate();
-        const price = roundInrCryptoPrice(parsed.price * usdInr);
-        const prevClose = parsed.prevClose ? roundInrCryptoPrice(parsed.prevClose * usdInr) : undefined;
-        if (price > 0) return { price, prevClose, symbol: `${sym}-USD` };
+        if (usdInr && usdInr > 0) {
+          const price = roundInrCryptoPrice(parsed.price * usdInr);
+          const prevClose = parsed.prevClose ? roundInrCryptoPrice(parsed.prevClose * usdInr) : undefined;
+          if (price > 0) return { price, prevClose, symbol: `${sym}-USD` };
+        }
       }
     } catch {}
   }
@@ -1998,7 +2216,7 @@ export function detectDetailedAssetType(
   if (isin) {
     // INF = Indian Mutual Fund Schemes & AMFI Assets
     if (isin.startsWith('INF')) {
-      const isGoldOrSilver = /\b(gold|silver|platinum)\b|\w*(gold|silver|silve)\w*/i.test(lowerName);
+      const isGoldOrSilver = /\b(gold(?!man)|silver|platinum)\b|\w*(gold(?!man)|silver|silve)\w*/i.test(lowerName);
       if (isGoldOrSilver) {
         const sub = /silver|silve/i.test(lowerName) ? 'Silver ETF' : 'Gold ETF';
         return { assetType: 'gold', subType: sub, sector: explicitSector || 'Commodities' };
@@ -2018,7 +2236,7 @@ export function detectDetailedAssetType(
 
     // INE / IN9 = Indian Equities, Corporate Stocks & Bonds
     if (isin.startsWith('INE') || isin.startsWith('IN9')) {
-      const isGoldOrSilver = /\b(gold|silver|platinum)\b|\w*(gold|silver|silve)\w*/i.test(lowerName) && !/\b(ltd|limited|industries)\b/i.test(lowerName);
+      const isGoldOrSilver = /\b(gold(?!man)|silver|platinum)\b|\w*(gold(?!man)|silver|silve)\w*/i.test(lowerName) && !/\b(ltd|limited|industries)\b/i.test(lowerName);
       if (isGoldOrSilver) {
         const sub = /silver|silve/i.test(lowerName) ? 'Silver ETF' : 'Gold ETF';
         return { assetType: 'gold', subType: sub, sector: explicitSector || 'Commodities' };
@@ -2044,7 +2262,7 @@ export function detectDetailedAssetType(
   // 1. Gold / Silver / SGB / Bullion (Universal — handles ANY broker or AMC symbol)
   const isSgb = /\b(sgb|sovereign)\b/i.test(lowerName);
   const isSilver = /\b(silver|platinum)\b|\w*(silver|silve)\w*/i.test(lowerName);
-  const isGold = /\b(gold|bullion|digi\s*gold|digital\s*gold)\b|\w*gold\w*/i.test(lowerName);
+  const isGold = /\b(gold(?!man)|bullion|digi\s*gold|digital\s*gold)\b|\w*gold(?!man)\w*/i.test(lowerName);
   const isCorporateName = /\b(ltd|limited|industries|technologies|solutions|enterprises)\b/i.test(lowerName) && !/\b(etf|\w*bees|bees|fund|sgb)\b/i.test(lowerName);
 
   if ((isSgb || isSilver || isGold) && !isCorporateName) {

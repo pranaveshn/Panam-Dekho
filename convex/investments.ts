@@ -1,10 +1,8 @@
 import { query, mutation, action, internalQuery, internalMutation, internalAction } from "./_generated/server";
-import { api, internal } from "./_generated/api";
+import { internal } from "./_generated/api";
 import { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-
-const selfApi: any = api;
 
 export const DESKTOP_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
@@ -198,7 +196,7 @@ export async function fetchBatchYahooQuotes(
     for (const [sym, q] of resultMap.entries()) {
       if (q.currency && q.currency !== "INR") {
         const fx = await fetchLiveFxRateToInr(q.currency);
-        if (fx > 0) {
+        if (fx && fx > 0) {
           q.price = Math.round(q.price * fx * 100) / 100;
           if (typeof q.prevClose === "number") {
             q.prevClose = Math.round(q.prevClose * fx * 100) / 100;
@@ -280,14 +278,21 @@ function areHoldingsEquivalent(
     return false;
   }
 
-  // 1. ISIN equivalence: 100% unique primary mapping key across all Indian NSE/BSE stocks & mutual funds
+  // If both holdings explicitly specify different folio numbers, never merge them
+  const aFolio = extractFolio(a.notes) || extractFolio(a.name);
+  const bFolio = extractFolio(b.notes) || extractFolio(b.name);
+  if (aFolio && bFolio && aFolio !== bFolio) {
+    return false;
+  }
+
+  // 1. ISIN equivalence: unique primary mapping key across Indian NSE/BSE stocks & mutual funds (per folio)
   const aIsin = a.isin || extractSecurityIsin(a.notes) || extractSecurityIsin(a.name);
   const bIsin = b.isin || extractSecurityIsin(b.notes) || extractSecurityIsin(b.name);
   if (aIsin && bIsin) {
     return aIsin === bIsin;
   }
 
-  // 2. AMFI Scheme Code equivalence: 100% unique primary key for Indian mutual funds
+  // 2. AMFI Scheme Code equivalence: unique primary key for Indian mutual funds (per folio)
   if (a.schemeCode && b.schemeCode && a.schemeCode > 0 && b.schemeCode > 0) {
     return a.schemeCode === b.schemeCode;
   }
@@ -303,14 +308,6 @@ function areHoldingsEquivalent(
     (aKey.length >= 4 && bKey.length >= 4 && aKey === bKey);
 
   if (!nameMatches) return false;
-
-  // If both have folio numbers, they must not conflict
-  const aFolio = extractFolio(a.notes) || extractFolio(a.name);
-  const bFolio = extractFolio(b.notes) || extractFolio(b.name);
-
-  if (aFolio && bFolio && aFolio !== bFolio) {
-    return false;
-  }
 
   return true;
 }
@@ -517,6 +514,12 @@ export const add = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
+    if (!args.name.trim()) throw new Error("Investment name is required.");
+    for (const val of [args.investedAmount, args.currentValue, args.units, args.buyPrice, args.currentPrice, args.sipAmount, args.sipDay]) {
+      if (val !== undefined && (!Number.isFinite(val) || val < 0)) {
+        throw new Error("Invalid numeric value.");
+      }
+    }
 
     const isMf = args.assetType === "mutual_fund";
     const derivedCurrentPrice =
@@ -658,16 +661,22 @@ export const batchAdd = mutation({
       if (!Number.isFinite(it.investedAmount) || !Number.isFinite(it.currentValue)) {
         throw new Error(`Invalid numeric values for "${it.name}".`);
       }
+      for (const optVal of [it.units, it.buyPrice, it.currentPrice, it.sipAmount, it.sipDay]) {
+        if (optVal !== undefined && (!Number.isFinite(optVal) || optVal < 0)) {
+          throw new Error(`Invalid numeric values for "${it.name}".`);
+        }
+      }
     }
 
     const insertedIds = [];
     const now = Date.now();
     let totalBatchValue = 0;
 
-    // Create import batch record if fileName or items present
+    // Create import batch record only if at least one non-empty item exists
     let batchId: string | undefined = undefined;
-    if (args.items.length > 0) {
-      for (const it of args.items) {
+    const validItems = args.items.filter((it) => it.name.trim().length > 0);
+    if (validItems.length > 0) {
+      for (const it of validItems) {
         totalBatchValue += it.currentValue || it.investedAmount || 0;
       }
       const bDoc = await ctx.db.insert("importBatches", {
@@ -675,7 +684,7 @@ export const batchAdd = mutation({
         fileName: args.fileName || "Statement Import",
         broker: args.broker,
         type: "investments",
-        itemCount: args.items.length,
+        itemCount: validItems.length,
         totalValue: Number(totalBatchValue.toFixed(2)),
         createdAt: now,
       });
@@ -789,7 +798,7 @@ export const batchAdd = mutation({
             isin: autoIsin ?? existing.isin,
             ticker: item.ticker ?? existing.ticker,
             xirr: item.xirr || existing.xirr,
-            manualPrice: !autoSchemeCode && !item.ticker && (!autoIsin || !autoIsin.startsWith("INF")),
+            manualPrice: !(autoSchemeCode ?? existing.schemeCode) && !(item.ticker ?? existing.ticker) && !((autoIsin ?? existing.isin)?.startsWith("INF")) && item.assetType !== "gold",
             manualPriceUpdatedAt: now,
             updatedAt: now,
           };
@@ -845,7 +854,7 @@ export const batchAdd = mutation({
           broker: item.broker || args.broker,
           importBatchId: batchId,
           investedAmount: Math.max(0, item.investedAmount),
-          currentValue: Math.max(0, item.currentValue),
+          currentValue: safeNewVal,
           units: item.units,
           buyPrice: derivedBuyPrice,
           currentPrice: derivedCurrentPrice,
@@ -937,7 +946,11 @@ export const batchUpdateLivePrices = mutation({
     if (!userId) throw new Error("Unauthorized");
 
     const now = Date.now();
+    let updatedCount = 0;
     for (const u of args.updates) {
+      if (!Number.isFinite(u.currentValue) || (u.currentPrice !== undefined && !Number.isFinite(u.currentPrice))) {
+        continue;
+      }
       const inv = await ctx.db.get(u.id);
       if (inv && inv.userId === userId) {
         await ctx.db.patch(u.id, {
@@ -948,10 +961,11 @@ export const batchUpdateLivePrices = mutation({
           ticker: u.ticker ?? inv.ticker,
           updatedAt: now,
         });
+        updatedCount++;
       }
     }
 
-    return { success: true, count: args.updates.length };
+    return { success: true, count: updatedCount };
   },
 });
 
@@ -992,6 +1006,12 @@ export const update = mutation({
     if (!existing || existing.userId !== userId) {
       throw new Error("Investment not found or unauthorized");
     }
+    if (!args.name.trim()) throw new Error("Investment name is required.");
+    for (const val of [args.investedAmount, args.currentValue, args.units, args.buyPrice, args.currentPrice, args.sipAmount, args.sipDay]) {
+      if (val !== undefined && (!Number.isFinite(val) || val < 0)) {
+        throw new Error("Invalid numeric value.");
+      }
+    }
 
     const combinedNotes = `${args.name} ${args.notes || ''}`;
     const autoIsin = args.isin || existing.isin || extractStockIsin(combinedNotes) || extractSecurityIsin(combinedNotes);
@@ -1007,12 +1027,19 @@ export const update = mutation({
     if (args.units && args.units > 0 && resolvedPrice && resolvedPrice > 0) {
       resolvedValue = Math.round(args.units * resolvedPrice * 100) / 100;
     } else if (resolvedValue > 0 && args.units && args.units > 0 && (!resolvedPrice || resolvedPrice <= 0)) {
-      resolvedPrice = existing.assetType === "mutual_fund"
+      resolvedPrice = args.assetType === "mutual_fund"
         ? Math.round((resolvedValue / args.units) * 10000) / 10000
         : Math.round((resolvedValue / args.units) * 100) / 100;
     }
 
     const now = Date.now();
+    const priceOrValueEdited =
+      Math.abs((resolvedValue || 0) - (existing.currentValue || 0)) > 0.01 ||
+      (resolvedPrice !== undefined && resolvedPrice !== existing.currentPrice);
+    const nextManualPrice = priceOrValueEdited
+      ? Boolean(resolvedPrice && resolvedPrice > 0)
+      : existing.manualPrice;
+
     await ctx.db.patch(args.id, {
       name: args.name.trim(),
       assetType: args.assetType,
@@ -1029,7 +1056,8 @@ export const update = mutation({
       sipDay: args.sipDay,
       xirr: args.xirr,
       notes: args.notes,
-      manualPrice: Boolean(resolvedPrice && resolvedPrice > 0),
+      manualPrice: nextManualPrice,
+      ...(priceOrValueEdited && nextManualPrice ? { manualPriceUpdatedAt: now } : {}),
       purchaseDate:
         args.purchaseDate === null
           ? undefined
@@ -1052,6 +1080,9 @@ export const quickUpdateValue = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
+    if (!Number.isFinite(args.currentValue) || args.currentValue < 0 || (args.currentPrice !== undefined && (!Number.isFinite(args.currentPrice) || args.currentPrice < 0))) {
+      throw new Error("Invalid numeric value.");
+    }
 
     const existing = await ctx.db.get(args.id);
     if (!existing || existing.userId !== userId) {
@@ -1519,6 +1550,7 @@ async function fetchStockQuote(
           let change = q.change;
           if (q.currency && q.currency !== "INR") {
             const fxRate = await fetchLiveFxRateToInr(q.currency);
+            if (!fxRate || fxRate <= 0) continue;
             price = Math.round(price * fxRate * 100) / 100;
             if (change !== undefined) {
               change = Math.round(change * fxRate * 100) / 100;
@@ -1626,6 +1658,7 @@ async function fetchStockQuote(
 
         if (meta.currency && meta.currency !== "INR") {
           const fxRate = await fetchLiveFxRateToInr(meta.currency);
+          if (!fxRate || fxRate <= 0) continue;
           price = Math.round(price * fxRate * 100) / 100;
           if (change !== undefined) {
             change = Math.round(change * fxRate * 100) / 100;
@@ -1688,21 +1721,23 @@ async function fetchStockQuote(
           const changePct = typeof row.d[2] === "number" ? row.d[2] : 0;
           const ccy = row.d[3] || "USD";
           const fx = ccy !== "INR" ? await fetchLiveFxRateToInr(ccy) : 1;
-          const price = Math.round(rawPrice * fx * 100) / 100;
-          const prevClose = changePct !== 0 ? Math.round((price / (1 + changePct / 100)) * 100) / 100 : undefined;
-          return {
-            price,
-            prevClose,
-            symbol: candidates[0],
-            isin: isin || undefined,
-          };
+          if (fx && fx > 0) {
+            const price = Math.round(rawPrice * fx * 100) / 100;
+            const prevClose = changePct !== 0 ? Math.round((price / (1 + changePct / 100)) * 100) / 100 : undefined;
+            return {
+              price,
+              prevClose,
+              symbol: candidates[0],
+              isin: isin || undefined,
+            };
+          }
         }
       }
     } catch {}
   }
 
   // 4. Last-Resort Fallback: Marketstack EOD Latest (only if MARKETSTACK_API_KEY is set; conserves 100 req/mo limit)
-  const marketstackKey = process.env.MARKETSTACK_API_KEY || process.env.Marketstackapikey || process.env.Marketstack;
+  const marketstackKey = process.env.MARKETSTACK_API_KEY;
   if (marketstackKey && candidates.length > 0) {
     try {
       const msSym = candidates[0];
@@ -1716,9 +1751,11 @@ async function fetchStockQuote(
         if (item && typeof item.close === "number" && item.close > 0) {
           const ccy = item.price_currency || "USD";
           const fx = ccy !== "INR" ? await fetchLiveFxRateToInr(ccy) : 1;
-          const price = Math.round(item.close * fx * 100) / 100;
-          const prevClose = typeof item.open === "number" && item.open > 0 ? Math.round(item.open * fx * 100) / 100 : undefined;
-          return { price, prevClose, symbol: msSym, isin: isin || undefined };
+          if (fx && fx > 0) {
+            const price = Math.round(item.close * fx * 100) / 100;
+            const prevClose = typeof item.open === "number" && item.open > 0 ? Math.round(item.open * fx * 100) / 100 : undefined;
+            return { price, prevClose, symbol: msSym, isin: isin || undefined };
+          }
         }
       }
     } catch {}
@@ -2013,7 +2050,7 @@ async function getUsdFxTable(): Promise<Record<string, number> | null> {
 /**
  * Converts any world currency (USD, EUR, GBP, GBp pence, JPY, HKD, CAD, AUD, SGD, CHF, etc.) to INR.
  */
-async function fetchLiveFxRateToInr(currency: string): Promise<number> {
+async function fetchLiveFxRateToInr(currency: string): Promise<number | null> {
   if (!currency) return 1;
   const raw = currency.trim();
   if (raw === 'INR') return 1;
@@ -2033,7 +2070,8 @@ async function fetchLiveFxRateToInr(currency: string): Promise<number> {
   }
 
   if (norm === 'USD') {
-    return (await fetchLiveUsdInrRate()) / divisor;
+    const usd = await fetchLiveUsdInrRate();
+    return usd && usd > 0 ? usd / divisor : null;
   }
 
   const table = await getUsdFxTable();
@@ -2070,10 +2108,11 @@ async function fetchLiveFxRateToInr(currency: string): Promise<number> {
     }
   } catch { }
 
-  return 1;
+  console.warn(`[FX] All live FX providers failed for ${norm}/INR`);
+  return null;
 }
 
-async function fetchLiveUsdInrRate(): Promise<number> {
+async function fetchLiveUsdInrRate(): Promise<number | null> {
   const now = Date.now();
   if (lastKnownLiveUsdInrRate !== null && now - lastUsdInrFetchedAt < 10 * 60 * 1000) {
     return lastKnownLiveUsdInrRate;
@@ -2149,8 +2188,8 @@ async function fetchLiveUsdInrRate(): Promise<number> {
     return lastKnownLiveUsdInrRate;
   }
 
-  // 6. Offline initial fallback matching current market forex rate
-  return 93.0;
+  console.warn('[FX] All live USD/INR providers failed');
+  return null;
 }
 
 async function fetchCryptoPrice(
@@ -2165,7 +2204,7 @@ async function fetchCryptoPrice(
   }
   if (targets.length === 0) targets.push(name.trim().toUpperCase());
 
-  const freeCryptoKey = process.env.FREECRYPTOAPI_KEY || process.env.Freecryptoapi;
+  const freeCryptoKey = process.env.FREECRYPTOAPI_KEY;
 
   for (const targetSymbol of targets.slice(0, 3)) {
     // ── Tier 0: FreeCryptoAPI (100,000 req/mo, Binance-matched precision, USD -> live INR) ──
@@ -2181,10 +2220,12 @@ async function fetchCryptoPrice(
           const usdPrice = parseFloat(item?.last);
           if (!isNaN(usdPrice) && usdPrice > 0) {
             const usdInr = await fetchLiveUsdInrRate();
-            const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
-            const changePct = parseFloat(item?.daily_change_percentage || '0');
-            const prevClose = changePct !== 0 ? roundInrCryptoPrice(inrPrice / (1 + changePct / 100)) : undefined;
-            if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: `${targetSymbol}-USD` };
+            if (usdInr && usdInr > 0) {
+              const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
+              const changePct = parseFloat(item?.daily_change_percentage || '0');
+              const prevClose = changePct !== 0 ? roundInrCryptoPrice(inrPrice / (1 + changePct / 100)) : undefined;
+              if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: `${targetSymbol}-USD` };
+            }
           }
         }
       } catch { }
@@ -2201,10 +2242,12 @@ async function fetchCryptoPrice(
         const usdPrice = parseFloat(bData.lastPrice);
         if (!isNaN(usdPrice) && usdPrice > 0) {
           const usdInr = await fetchLiveUsdInrRate();
-          const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
-          const changePct = parseFloat(bData.priceChangePercent || '0');
-          const prevClose = changePct !== 0 ? roundInrCryptoPrice(inrPrice / (1 + changePct / 100)) : undefined;
-          if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: `${targetSymbol}USDT` };
+          if (usdInr && usdInr > 0) {
+            const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
+            const changePct = parseFloat(bData.priceChangePercent || '0');
+            const prevClose = changePct !== 0 ? roundInrCryptoPrice(inrPrice / (1 + changePct / 100)) : undefined;
+            if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: `${targetSymbol}USDT` };
+          }
         }
       }
     } catch { }
@@ -2220,10 +2263,12 @@ async function fetchCryptoPrice(
         const usdPrice = parseFloat(ticker?.last);
         if (!isNaN(usdPrice) && usdPrice > 0) {
           const usdInr = await fetchLiveUsdInrRate();
-          const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
-          const openUsd = parseFloat(ticker?.open24h);
-          const prevClose = !isNaN(openUsd) && openUsd > 0 ? roundInrCryptoPrice(openUsd * usdInr) : undefined;
-          if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: `${targetSymbol}-USDT` };
+          if (usdInr && usdInr > 0) {
+            const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
+            const openUsd = parseFloat(ticker?.open24h);
+            const prevClose = !isNaN(openUsd) && openUsd > 0 ? roundInrCryptoPrice(openUsd * usdInr) : undefined;
+            if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: `${targetSymbol}-USDT` };
+          }
         }
       }
     } catch { }
@@ -2240,10 +2285,12 @@ async function fetchCryptoPrice(
           const usdPrice = parseFloat(cbData?.last);
           if (!isNaN(usdPrice) && usdPrice > 0) {
             const usdInr = await fetchLiveUsdInrRate();
-            const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
-            const openUsd = parseFloat(cbData?.open);
-            const prevClose = !isNaN(openUsd) && openUsd > 0 ? roundInrCryptoPrice(openUsd * usdInr) : undefined;
-            if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: `${targetSymbol}-USD` };
+            if (usdInr && usdInr > 0) {
+              const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
+              const openUsd = parseFloat(cbData?.open);
+              const prevClose = !isNaN(openUsd) && openUsd > 0 ? roundInrCryptoPrice(openUsd * usdInr) : undefined;
+              if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: `${targetSymbol}-USD` };
+            }
           }
         }
       } catch { }
@@ -2261,10 +2308,12 @@ async function fetchCryptoPrice(
         const usdPrice = parseFloat(kcData?.last);
         if (!isNaN(usdPrice) && usdPrice > 0) {
           const usdInr = await fetchLiveUsdInrRate();
-          const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
-          const changeRate = parseFloat(kcData?.changeRate || '0');
-          const prevClose = changeRate !== 0 ? roundInrCryptoPrice(inrPrice / (1 + changeRate)) : undefined;
-          if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: `${targetSymbol}-USDT` };
+          if (usdInr && usdInr > 0) {
+            const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
+            const changeRate = parseFloat(kcData?.changeRate || '0');
+            const prevClose = changeRate !== 0 ? roundInrCryptoPrice(inrPrice / (1 + changeRate)) : undefined;
+            if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: `${targetSymbol}-USDT` };
+          }
         }
       }
     } catch { }
@@ -2321,9 +2370,11 @@ async function fetchCryptoPrice(
           const usdPrice = best.d[0];
           const changePct = best.d[1] || 0;
           const usdInr = await fetchLiveUsdInrRate();
-          const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
-          const prevClose = changePct !== 0 ? roundInrCryptoPrice(inrPrice / (1 + changePct / 100)) : undefined;
-          if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: best.s };
+          if (usdInr && usdInr > 0) {
+            const inrPrice = roundInrCryptoPrice(usdPrice * usdInr);
+            const prevClose = changePct !== 0 ? roundInrCryptoPrice(inrPrice / (1 + changePct / 100)) : undefined;
+            if (inrPrice > 0) return { price: inrPrice, prevClose, symbol: best.s };
+          }
         }
       }
     } catch { }
@@ -2333,7 +2384,7 @@ async function fetchCryptoPrice(
     for (const gid of geckoIds) {
       try {
         const res = await fetch(
-          `https://api.coingecko.com/api/v3/simple/price?ids=${gid}&vs_currencies=inr&include_24hr_change=true`,
+          `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(String(gid))}&vs_currencies=inr&include_24hr_change=true`,
           { signal: AbortSignal.timeout(3000) }
         );
         if (res.ok) {
@@ -2377,15 +2428,17 @@ async function fetchCryptoPrice(
         const meta = data?.chart?.result?.[0]?.meta;
         if (meta && typeof meta.regularMarketPrice === 'number' && meta.regularMarketPrice > 0) {
           const usdInr = await fetchLiveUsdInrRate();
-          const price = roundInrCryptoPrice(meta.regularMarketPrice * usdInr);
-          const change =
-            typeof meta.fulldayChange === 'number'
-              ? meta.fulldayChange * usdInr
-              : typeof meta.regularMarketChange === 'number'
-              ? meta.regularMarketChange * usdInr
-              : undefined;
-          const prevClose = change !== undefined ? price - change : undefined;
-          return { price, prevClose, symbol: `${targetSymbol}-USD` };
+          if (usdInr && usdInr > 0) {
+            const price = roundInrCryptoPrice(meta.regularMarketPrice * usdInr);
+            const change =
+              typeof meta.fulldayChange === 'number'
+                ? meta.fulldayChange * usdInr
+                : typeof meta.regularMarketChange === 'number'
+                ? meta.regularMarketChange * usdInr
+                : undefined;
+            const prevClose = change !== undefined ? price - change : undefined;
+            return { price, prevClose, symbol: `${targetSymbol}-USD` };
+          }
         }
       }
     } catch { }
@@ -3605,6 +3658,8 @@ export const getCachedMfNav = query({
     schemeCode: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
     const cleanKey = normalizeMfSearchKey(args.name);
     if (args.schemeCode && args.schemeCode > 0) {
       const byCode = await ctx.db
@@ -3638,28 +3693,175 @@ export const internalListAllMfCache = internalQuery({
 });
 
 // ──────────────────────────────────────────
-// Indian Stock Exchanges & Market Timing Helper (IST Timezone Aware)
+// Dynamic Exchange Holiday & Market Timing Helpers (Zero Hardcoding)
 // ──────────────────────────────────────────
 
-export const INDIAN_MARKET_HOLIDAYS = new Set([
-  "01-26", // Republic Day
-  "03-08", // Mahashivratri
-  "03-25", // Holi
-  "03-29", // Good Friday
-  "04-11", // Id-Ul-Fitr
-  "04-14", // Dr. Ambedkar Jayanti
-  "04-17", // Ram Navami
-  "05-01", // Maharashtra Day / Labour Day
-  "06-17", // Bakri Id
-  "07-17", // Muharram
-  "08-15", // Independence Day
-  "10-02", // Mahatma Gandhi Jayanti
-  "10-12", // Dussehra
-  "10-31", // Diwali Laxmi Pujan
-  "11-01", // Diwali Balipratipada
-  "11-15", // Gurunanak Jayanti
-  "12-25", // Christmas
-]);
+const HOLIDAY_CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+
+// Indian NSE/BSE trading holidays dynamically loaded from Upstox public API
+let indianHolidayCache: { dates: Set<string>; year: number; fetchedAt: number } | null = null;
+
+/**
+ * Dynamically fetches official NSE/BSE trading holidays for the current year from Upstox's public API.
+ * Zero hardcoded holiday dates.
+ */
+export async function ensureIndianHolidaysLoaded(): Promise<Set<string>> {
+  const now = Date.now();
+  const istYear = Number(new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric" }).format(now));
+  if (indianHolidayCache && indianHolidayCache.year === istYear && now - indianHolidayCache.fetchedAt < HOLIDAY_CACHE_TTL_MS) {
+    return indianHolidayCache.dates;
+  }
+  try {
+    const res = await fetch("https://api.upstox.com/v2/market/holidays", {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (res.ok) {
+      const json: any = await res.json();
+      const dates = new Set<string>();
+      for (const item of json?.data || []) {
+        const closed: string[] = Array.isArray(item?.closed_exchanges) ? item.closed_exchanges : [];
+        if (
+          item?.date &&
+          item?.holiday_type === "TRADING_HOLIDAY" &&
+          (closed.includes("NSE") || closed.includes("BSE"))
+        ) {
+          dates.add(String(item.date).trim());
+        }
+      }
+      indianHolidayCache = { dates, year: istYear, fetchedAt: now };
+      return dates;
+    }
+  } catch {}
+  return indianHolidayCache?.dates ?? new Set<string>();
+}
+
+// Global public holidays dynamically loaded from Nager.Date public API
+const globalHolidayCache = new Map<string, { dates: Set<string>; fetchedAt: number }>();
+
+export async function ensureCountryHolidaysLoaded(countryCode: string, year: number): Promise<Set<string>> {
+  const cacheKey = `${countryCode.toUpperCase()}_${year}`;
+  const now = Date.now();
+  const existing = globalHolidayCache.get(cacheKey);
+  if (existing && now - existing.fetchedAt < HOLIDAY_CACHE_TTL_MS) {
+    return existing.dates;
+  }
+  try {
+    const res = await fetch(`https://date.nager.at/api/v3/PublicHolidays/${year}/${encodeURIComponent(countryCode)}`, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (res.ok) {
+      const list: any[] = await res.json();
+      const dates = new Set<string>();
+      for (const item of list || []) {
+        const types: string[] = Array.isArray(item?.types) ? item.types : [];
+        // Market closures align with nationwide ("global": true) Public or Bank holidays
+        if (item?.date && item?.global !== false && (types.includes("Public") || types.includes("Bank") || types.length === 0)) {
+          dates.add(String(item.date).trim());
+        }
+      }
+      globalHolidayCache.set(cacheKey, { dates, fetchedAt: now });
+      return dates;
+    }
+  } catch {}
+  return existing?.dates ?? new Set<string>();
+}
+
+interface ExchangeSchedule {
+  timeZone: string;
+  openMin: number;
+  closeMin: number;
+  countryCode: string;
+}
+
+function getGlobalExchangeSchedule(symbolOrTicker?: string): ExchangeSchedule {
+  const s = (symbolOrTicker || "").trim().toUpperCase();
+  if (s.endsWith(".L")) return { timeZone: "Europe/London", openMin: 480, closeMin: 990, countryCode: "GB" };
+  if (s.endsWith(".DE") || s.endsWith(".F")) return { timeZone: "Europe/Berlin", openMin: 540, closeMin: 1050, countryCode: "DE" };
+  if (s.endsWith(".PA") || s.endsWith(".AS") || s.endsWith(".BR")) return { timeZone: "Europe/Paris", openMin: 540, closeMin: 1050, countryCode: "FR" };
+  if (s.endsWith(".SW")) return { timeZone: "Europe/Zurich", openMin: 540, closeMin: 1050, countryCode: "CH" };
+  if (s.endsWith(".T")) return { timeZone: "Asia/Tokyo", openMin: 540, closeMin: 930, countryCode: "JP" };
+  if (s.endsWith(".HK")) return { timeZone: "Asia/Hong_Kong", openMin: 570, closeMin: 960, countryCode: "HK" };
+  if (s.endsWith(".TO") || s.endsWith(".V")) return { timeZone: "America/Toronto", openMin: 570, closeMin: 960, countryCode: "CA" };
+  if (s.endsWith(".AX")) return { timeZone: "Australia/Sydney", openMin: 600, closeMin: 960, countryCode: "AU" };
+  if (s.endsWith(".SI")) return { timeZone: "Asia/Singapore", openMin: 540, closeMin: 1020, countryCode: "SG" };
+  // Default: US Equities & ETFs (NYSE / NASDAQ)
+  return { timeZone: "America/New_York", openMin: 570, closeMin: 960, countryCode: "US" };
+}
+
+export function isGlobalEquityInstrument(name: string, ticker?: string, isin?: string, cachedSymbol?: string): boolean {
+  const sym = (ticker || cachedSymbol || "").trim().toUpperCase();
+  if (sym) {
+    if (sym.endsWith(".NS") || sym.endsWith(".BO")) return false;
+    if (sym.includes(".")) return true; // .L, .DE, .T, .HK, .TO, etc.
+  }
+  if (isin) {
+    const upIsin = isin.trim().toUpperCase();
+    if (upIsin.startsWith("INE") || upIsin.startsWith("INF") || upIsin.startsWith("IN0")) return false;
+    if (/^[A-Z]{2}[A-Z0-9]{10}$/.test(upIsin) && !upIsin.startsWith("IN")) return true;
+  }
+  // Bare US/global ticker like AAPL, NVDA, VOO, QQQ, SPY (no .NS/.BO)
+  if (sym && /^[A-Z0-9\-]{1,10}$/.test(sym) && !/^\d{5,6}$/.test(sym)) {
+    return true;
+  }
+  const cleanName = (name || "").trim().toUpperCase();
+  if (cleanName.endsWith(".NS") || cleanName.endsWith(".BO")) return false;
+  if (/\.(L|DE|F|PA|AS|SW|T|HK|TO|AX|SI)$/i.test(cleanName)) return true;
+  return false;
+}
+
+function getZonedDateParts(date: Date, timeZone: string): { year: number; month: number; day: number; dayOfWeek: number; minutes: number; dateStr: string } {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    weekday: "short",
+    hour12: false,
+  }).formatToParts(date);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value || "";
+  const year = Number(get("year"));
+  const month = Number(get("month"));
+  const day = Number(get("day"));
+  const hour = Number(get("hour")) % 24;
+  const minute = Number(get("minute"));
+  const wdMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  const dayOfWeek = wdMap[get("weekday")] ?? date.getUTCDay();
+  const dateStr = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  return { year, month, day, dayOfWeek, minutes: hour * 60 + minute, dateStr };
+}
+
+async function getGlobalMarketStatusAndCloseMs(symbolOrTicker?: string): Promise<{ isOpen: boolean; latestCloseTimeMs: number }> {
+  const sched = getGlobalExchangeSchedule(symbolOrTicker);
+  const now = new Date();
+  const zp = getZonedDateParts(now, sched.timeZone);
+  const holidays = await ensureCountryHolidaysLoaded(sched.countryCode, zp.year);
+
+  const isWeekend = zp.dayOfWeek === 0 || zp.dayOfWeek === 6;
+  const isHoliday = holidays.has(zp.dateStr);
+  const isTrading = zp.minutes >= sched.openMin && zp.minutes <= sched.closeMin;
+  const isOpen = !isWeekend && !isHoliday && isTrading;
+
+  let probe = new Date(now);
+  if (zp.minutes < sched.closeMin) {
+    probe = new Date(probe.getTime() - 24 * 60 * 60 * 1000);
+  }
+  let latestCloseTimeMs = 0;
+  for (let i = 0; i < 14; i++) {
+    const p = getZonedDateParts(probe, sched.timeZone);
+    const pHolidays = p.year === zp.year ? holidays : await ensureCountryHolidaysLoaded(sched.countryCode, p.year);
+    if (p.dayOfWeek !== 0 && p.dayOfWeek !== 6 && !pHolidays.has(p.dateStr)) {
+      const diffMin = sched.closeMin - p.minutes;
+      latestCloseTimeMs = Math.floor((probe.getTime() + diffMin * 60 * 1000) / 60000) * 60000;
+      break;
+    }
+    probe = new Date(probe.getTime() - 24 * 60 * 60 * 1000);
+  }
+  return { isOpen, latestCloseTimeMs };
+}
 
 export interface IndianMarketStatus {
   isOpen: boolean;
@@ -3678,25 +3880,25 @@ export interface IndianMarketStatus {
  * Continuous trading session: 09:15 AM to 03:30 PM IST on weekdays, excluding public holidays.
  * AMC Daily NAV Release Window: 09:00 PM to 12:00 AM IST (21:00 to 24:00 IST = 1260 to 1440 min).
  */
-export function getIndianMarketStatus(): IndianMarketStatus {
-  const now = new Date();
-  const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
-  const istDate = new Date(utcMs + 5.5 * 60 * 60 * 1000);
+export function getIndianMarketStatus(customNow?: Date): IndianMarketStatus {
+  const ms = (customNow || new Date()).getTime();
+  // Shift UTC epoch by +05:30 and read via UTC getters so calculation is immune to host timezone
+  const istDate = new Date(ms + 5.5 * 60 * 60 * 1000);
 
-  const dayOfWeek = istDate.getDay(); // 0 = Sunday, 6 = Saturday
-  const hours = istDate.getHours();
-  const minutes = istDate.getMinutes();
+  const dayOfWeek = istDate.getUTCDay(); // 0 = Sunday, 6 = Saturday
+  const hours = istDate.getUTCHours();
+  const minutes = istDate.getUTCMinutes();
   const currentMinutes = hours * 60 + minutes;
 
   // Friday night AMC NAV publishing window extends until 02:00 AM IST on Saturday
   const isSaturdayEarlyMorning = dayOfWeek === 6 && currentMinutes <= 120;
   const isWeekend = dayOfWeek === 0 || (dayOfWeek === 6 && !isSaturdayEarlyMorning);
 
-  const m = String(istDate.getMonth() + 1).padStart(2, "0");
-  const d = String(istDate.getDate()).padStart(2, "0");
-  const monthDay = `${m}-${d}`;
+  const m = String(istDate.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(istDate.getUTCDate()).padStart(2, "0");
+  const istDateStr = `${istDate.getUTCFullYear()}-${m}-${d}`;
 
-  const isHoliday = INDIAN_MARKET_HOLIDAYS.has(monthDay);
+  const isHoliday = indianHolidayCache ? indianHolidayCache.dates.has(istDateStr) : false;
 
   // NSE/BSE Trading Hours: 09:15 AM to 03:30 PM IST (555 to 930 minutes)
   const isTradingSession = currentMinutes >= 555 && currentMinutes <= 930;
@@ -3721,7 +3923,6 @@ export function getIndianMarketStatus(): IndianMarketStatus {
     reason = "Market Closed (After-Hours / Closes 3:30 PM IST)";
   }
 
-  const istDateStr = `${istDate.getFullYear()}-${m}-${d}`;
   const istTimeStr = `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")} IST`;
 
   return {
@@ -3753,33 +3954,30 @@ export const getMarketStatus = query({
  * - If called before 15:30 IST on a trading day or on weekend/holiday, rolls backwards to the prior trading session's close.
  */
 export function getLatestMarketCloseTimeMs(customNow?: Date): number {
-  const now = customNow || new Date();
-  const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
-  const istDate = new Date(utcMs + 5.5 * 60 * 60 * 1000);
+  const ms = (customNow || new Date()).getTime();
+  const istDate = new Date(ms + 5.5 * 60 * 60 * 1000);
 
-  const hours = istDate.getHours();
-  const minutes = istDate.getMinutes();
-  const currentMinutes = hours * 60 + minutes;
+  const currentMinutes = istDate.getUTCHours() * 60 + istDate.getUTCMinutes();
 
   const target = new Date(istDate);
   // If today is a trading day but it's before 15:30 IST (930 mins),
   // today's session has not closed yet; latest closed session was previous trading day.
   if (currentMinutes < 930) {
-    target.setDate(target.getDate() - 1);
+    target.setUTCDate(target.getUTCDate() - 1);
   }
 
   for (let i = 0; i < 14; i++) {
-    const day = target.getDay();
-    const m = String(target.getMonth() + 1).padStart(2, "0");
-    const d = String(target.getDate()).padStart(2, "0");
-    const monthDay = `${m}-${d}`;
+    const day = target.getUTCDay();
+    const m = String(target.getUTCMonth() + 1).padStart(2, "0");
+    const d = String(target.getUTCDate()).padStart(2, "0");
+    const dateStr = `${target.getUTCFullYear()}-${m}-${d}`;
     const isWeekend = day === 0 || day === 6;
-    const isHoliday = INDIAN_MARKET_HOLIDAYS.has(monthDay);
+    const isHoliday = indianHolidayCache ? indianHolidayCache.dates.has(dateStr) : false;
     if (!isWeekend && !isHoliday) {
       // 15:30 IST on target date in UTC is 10:00 UTC (15:30 - 5:30)
-      return Date.UTC(target.getFullYear(), target.getMonth(), target.getDate(), 10, 0, 0);
+      return Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), target.getUTCDate(), 10, 0, 0);
     }
-    target.setDate(target.getDate() - 1);
+    target.setUTCDate(target.getUTCDate() - 1);
   }
   return 0;
 }
@@ -3792,32 +3990,29 @@ export function getLatestMarketCloseTimeMs(customNow?: Date): number {
  * - Weekends (Sat/Sun) and Indian Market Public Holidays roll back to the most recent completed trading session (e.g. Friday).
  */
 export function getLatestExpectedMfNavDate(customNow?: Date): string {
-  const now = customNow || new Date();
-  const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
-  const ist = new Date(utcMs + 5.5 * 60 * 60 * 1000);
+  const ms = (customNow || new Date()).getTime();
+  const ist = new Date(ms + 5.5 * 60 * 60 * 1000);
 
-  const hours = ist.getHours();
-  const minutes = ist.getMinutes();
-  const currentMinutes = hours * 60 + minutes;
+  const currentMinutes = ist.getUTCHours() * 60 + ist.getUTCMinutes();
 
   const target = new Date(ist);
   // Before 9:00 PM IST, today's NAV has not been generated by AMCs yet
   if (currentMinutes < 1260) {
-    target.setDate(target.getDate() - 1);
+    target.setUTCDate(target.getUTCDate() - 1);
   }
 
   // Roll backwards past weekends and NSE/BSE holidays
   for (let i = 0; i < 14; i++) {
-    const day = target.getDay();
-    const m = String(target.getMonth() + 1).padStart(2, "0");
-    const d = String(target.getDate()).padStart(2, "0");
-    const monthDay = `${m}-${d}`;
+    const day = target.getUTCDay();
+    const m = String(target.getUTCMonth() + 1).padStart(2, "0");
+    const d = String(target.getUTCDate()).padStart(2, "0");
+    const dateStr = `${target.getUTCFullYear()}-${m}-${d}`;
     const isWeekend = day === 0 || day === 6;
-    const isHoliday = INDIAN_MARKET_HOLIDAYS.has(monthDay);
+    const isHoliday = indianHolidayCache ? indianHolidayCache.dates.has(dateStr) : false;
     if (!isWeekend && !isHoliday) {
-      return `${d}-${m}-${target.getFullYear()}`;
+      return `${d}-${m}-${target.getUTCFullYear()}`;
     }
-    target.setDate(target.getDate() - 1);
+    target.setUTCDate(target.getUTCDate() - 1);
   }
   return "";
 }
@@ -3887,6 +4082,7 @@ async function getOrFetchMfNavWithCache(
   notes?: string,
   options?: { force?: boolean; knownSchemeCode?: number; knownIsin?: string; knownTicker?: string; statementPrice?: number }
 ): Promise<{ nav: number; date?: string; prevNav?: number; schemeName?: string; schemeCode?: number; isin?: string } | null> {
+  await ensureIndianHolidaysLoaded();
   const cleanKey = normalizeMfSearchKey(name);
   const combined = `${name} ${notes || ''}`;
   const resolvedIsin = options?.knownIsin || (combined.match(/\b(INF[A-Z0-9]{9})\b/i)?.[1]?.toUpperCase());
@@ -3938,19 +4134,7 @@ async function getOrFetchMfNavWithCache(
     };
   }
 
-  // 2. If not forcing refresh, cached is alive and compatible, and was updated very recently (< 5 minutes ago)
-  if (!options?.force && cached && isCachedCompatible && !isCachedDead && cached.nav > 0 && !isDateStale && now - (cached.lastFetchedAt || 0) < 5 * 60 * 1000) {
-    return {
-      nav: cached.nav,
-      date: cached.navDate,
-      schemeName: cached.schemeName,
-      prevNav: cached.prevNav,
-      schemeCode: cached.schemeCode,
-      isin: cached.isin || resolvedIsin,
-    };
-  }
-
-  // 3. Cache miss, force requested, or cached date is stale/dead/incompatible:
+  // 2. Cache miss, force requested, or cached date is stale/dead/incompatible:
   // CRITICAL: NEVER pass cached.schemeCode as knownCode! Only explicitCode from user notes or options!
   const knownCode = explicitCode;
   const amfi = await fetchMfNav(name, notes, knownCode, resolvedIsin, options?.statementPrice);
@@ -4104,6 +4288,7 @@ export const internalListAllInvestedMfSchemes = internalQuery({
 export const internalVerifyAndCleanMfCacheJob = internalAction({
   args: {},
   handler: async (ctx) => {
+    await ensureIndianHolidaysLoaded();
     const marketStatus = getIndianMarketStatus();
 
     // Guard: On weekends (Sat/Sun) and official NSE/BSE holidays, AMCs do NOT calculate or release NAVs.
@@ -4161,7 +4346,7 @@ export const internalVerifyAndCleanMfCacheJob = internalAction({
 
     // 3. Fully sync and reconcile all active portfolio holdings with official live market prices
     try {
-      await ctx.runAction(selfApi.investments.internalSyncLiveMarketPrices, { force: true });
+      await ctx.runAction(internal.investments.internalSyncLiveMarketPrices, { force: true });
     } catch (err) {
       console.warn("[CronVerify] Error in syncLiveMarketPrices:", err);
     }
@@ -4185,6 +4370,12 @@ export const internalVerifyAndCleanMfCacheJob = internalAction({
 export const internalSyncMfApi6xDailyJob = internalAction({
   args: {},
   handler: async (ctx) => {
+    await ensureIndianHolidaysLoaded();
+    const marketStatus = getIndianMarketStatus();
+    if (marketStatus.isWeekend || marketStatus.isHoliday) {
+      console.log(`[MfApi6xDaily] Market closed today (${marketStatus.reason}). Skipping.`);
+      return { skipped: true, reason: marketStatus.reason };
+    }
     console.log("[MfApi6xDaily] Starting 6x daily scheduled mutual fund sync...");
 
     // 1. Fetch all distinct mutual fund schemes invested across ALL users
@@ -4245,7 +4436,7 @@ export const internalSyncMfApi6xDailyJob = internalAction({
 
       // 3. Fully sync and reconcile active holdings with live values
       try {
-        await ctx.runAction(selfApi.investments.internalSyncLiveMarketPrices, { force: false });
+        await ctx.runAction(internal.investments.internalSyncLiveMarketPrices, { force: false });
       } catch (err) {
         console.warn("[MfApi6xDaily] Error in syncLiveMarketPrices:", err);
       }
@@ -4347,6 +4538,15 @@ export const internalGetCachedStockPrice = internalQuery({
     searchKey: v.string(),
   },
   handler: async (ctx, args) => {
+    // 0. Internal daily status markers (__midday_mf_YYYY-MM-DD__, __market_close_YYYY-MM-DD__, __benchmark_index_...__) must match searchKey first so yesterday's marker never collides
+    if (args.searchKey && args.searchKey.startsWith("__")) {
+      const byKey = await ctx.db
+        .query("stockPriceCache")
+        .withIndex("by_search_key", (q) => q.eq("searchKey", args.searchKey))
+        .first();
+      return byKey ?? null;
+    }
+
     // 1. Primary: Address stock by its unique ISIN (100% unique primary mapping key)
     if (args.isin) {
       const byIsin = await ctx.db
@@ -4395,6 +4595,37 @@ export const internalUpsertStockPriceCache = internalMutation({
   },
   handler: async (ctx, args) => {
     const now = Date.now();
+
+    // 0. Internal daily status markers must match by searchKey first
+    if (args.searchKey && args.searchKey.startsWith("__")) {
+      const existingByKey = await ctx.db
+        .query("stockPriceCache")
+        .withIndex("by_search_key", (q) => q.eq("searchKey", args.searchKey))
+        .first();
+      if (existingByKey) {
+        await ctx.db.patch(existingByKey._id, {
+          symbol: args.symbol || existingByKey.symbol,
+          name: args.name || existingByKey.name,
+          price: args.price,
+          prevClose: args.prevClose ?? existingByKey.prevClose,
+          change: args.change ?? existingByKey.change,
+          changePercent: args.changePercent ?? existingByKey.changePercent,
+          lastFetchedAt: now,
+        });
+        return existingByKey._id;
+      }
+      return await ctx.db.insert("stockPriceCache", {
+        isin: args.isin,
+        symbol: args.symbol,
+        name: args.name,
+        price: args.price,
+        prevClose: args.prevClose,
+        change: args.change,
+        changePercent: args.changePercent,
+        searchKey: args.searchKey,
+        lastFetchedAt: now,
+      });
+    }
 
     // 1. Check if record with this unique ISIN already exists
     if (args.isin) {
@@ -4484,6 +4715,9 @@ export const getCachedStockPrice = query({
     name: v.string(),
   },
   handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+    if (args.symbol?.startsWith("__") || args.name.startsWith("__")) return null;
     if (args.isin) {
       const byIsin = await ctx.db
         .query("stockPriceCache")
@@ -4550,10 +4784,10 @@ async function getOrFetchStockPriceWithCache(
   name: string,
   options?: { force?: boolean; notes?: string; knownIsin?: string; knownTicker?: string; statementPrice?: number }
 ): Promise<{ price: number; prevClose?: number; symbol?: string; isin?: string; isCached?: boolean } | null> {
+  await ensureIndianHolidaysLoaded();
   const combined = `${name} ${options?.notes || ""}`;
   const resolvedIsin = options?.knownIsin || extractStockIsin(combined) || extractSecurityIsin(combined);
   const searchKey = normalizeStockSearchKey(name);
-  const marketStatus = getIndianMarketStatus();
   const now = Date.now();
 
   // 1. Check persistent Stock Cache DB (queries by isin, symbol, or searchKey)
@@ -4579,13 +4813,23 @@ async function getOrFetchStockPriceWithCache(
     cached.isin = resolvedIsin;
   }
 
-  const latestCloseTime = getLatestMarketCloseTimeMs();
+  const isGlobal = isGlobalEquityInstrument(name, options?.knownTicker, resolvedIsin, cached?.symbol);
+  let isMarketOpen = false;
+  let latestCloseTime = 0;
 
-  // 2. Closed market logic: weekends, holidays, or outside 09:15 - 15:30 IST.
+  if (isGlobal) {
+    const globalMkt = await getGlobalMarketStatusAndCloseMs(options?.knownTicker || cached?.symbol || name);
+    isMarketOpen = globalMkt.isOpen;
+    latestCloseTime = globalMkt.latestCloseTimeMs;
+  } else {
+    const indianMkt = getIndianMarketStatus();
+    isMarketOpen = indianMkt.isOpen;
+    latestCloseTime = getLatestMarketCloseTimeMs();
+  }
+
+  // 2. Closed market logic: weekends, holidays, or outside exchange trading hours.
   // Exchanges are closed; official closing prices are static and immutable.
-  // Once recorded after today's 15:30 IST close, the data will NOT change until the next trading day at 09:15 AM IST.
-  // On weekends and public holidays, the market is closed/leave; previous session close remains locked.
-  if (!marketStatus.isOpen) {
+  if (!isMarketOpen) {
     if (!options?.force && cached && cached.price > 0 && cached.lastFetchedAt >= latestCloseTime) {
       return {
         price: cached.price,
@@ -4595,7 +4839,7 @@ async function getOrFetchStockPriceWithCache(
         isCached: true,
       };
     }
-    // Closing price not recorded yet after 3:30 PM: fetch once and freeze it
+    // Closing price not recorded yet after session close: fetch once and freeze it
     const quote = await fetchStockQuote(name, options?.notes, resolvedIsin, options?.knownTicker, options?.statementPrice);
     if (quote && quote.price > 0) {
       const finalIsin = quote.isin || resolvedIsin;
@@ -4614,9 +4858,9 @@ async function getOrFetchStockPriceWithCache(
       : null;
   }
 
-  // 3. Open market logic (09:15 - 15:30 IST Mon-Fri): 45-second live API refresh feature.
-  const THROTTLE_MS = 45 * 1000;
-  if (!options?.force && marketStatus.isOpen && cached && cached.price > 0 && now - cached.lastFetchedAt < THROTTLE_MS) {
+  // 3. Open market logic (Indian or Global trading session): 35-second live API refresh cache.
+  const THROTTLE_MS = 35 * 1000;
+  if (!options?.force && isMarketOpen && cached && cached.price > 0 && now - cached.lastFetchedAt < THROTTLE_MS) {
     return {
       price: cached.price,
       prevClose: cached.prevClose,
@@ -4678,6 +4922,7 @@ async function runSyncLiveMarketPrices(
       return { success: true, count: 0, updates: [] };
     }
 
+    await ensureIndianHolidaysLoaded();
     const marketStatus = getIndianMarketStatus();
     const isMktOpen = marketStatus.isOpen; // 9:15 AM - 3:30 PM IST on regular trading weekdays
     const now = Date.now();
@@ -4745,15 +4990,37 @@ async function runSyncLiveMarketPrices(
       }
     }
 
-    // 2. Pre-batch explicit and known stock tickers all at once (single connection)
+    // 2. Pre-batch explicit and known stock tickers whose own exchange is OPEN and whose 35s cache is stale (or when force=true)
     const stockTickersToBatch: string[] = [];
+    const preBatchNow = Date.now();
     for (const task of taskMap.values()) {
       if (task.assetType !== "mutual_fund" && task.assetType !== "crypto") {
-        if (task.ticker) {
-          stockTickersToBatch.push(task.ticker);
-        } else if (task.name && (task.name.toUpperCase().endsWith(".NS") || task.name.toUpperCase().endsWith(".BO"))) {
-          stockTickersToBatch.push(task.name);
+        const candidateSym = task.ticker || (task.name && (task.name.toUpperCase().endsWith(".NS") || task.name.toUpperCase().endsWith(".BO")) ? task.name : undefined);
+        if (!candidateSym) continue;
+        if (!args.force) {
+          const isGlobalTask = isGlobalEquityInstrument(task.name, task.ticker, task.isin);
+          let exchangeOpen = false;
+          let closeMs = 0;
+          if (isGlobalTask) {
+            const gMkt = await getGlobalMarketStatusAndCloseMs(candidateSym);
+            exchangeOpen = gMkt.isOpen;
+            closeMs = gMkt.latestCloseTimeMs;
+          } else {
+            exchangeOpen = isMktOpen;
+            closeMs = getLatestMarketCloseTimeMs();
+          }
+          const existingCached: any = await ctx.runQuery(internal.investments.internalGetCachedStockPrice, {
+            isin: task.isin,
+            symbol: candidateSym.trim().toUpperCase(),
+            searchKey: normalizeStockSearchKey(task.name || candidateSym),
+          });
+          if (existingCached && existingCached.price > 0) {
+            if (!exchangeOpen && existingCached.lastFetchedAt >= closeMs) continue;
+            if (exchangeOpen && preBatchNow - existingCached.lastFetchedAt < 35 * 1000) continue;
+          }
+          if (!exchangeOpen) continue;
         }
+        stockTickersToBatch.push(candidateSym);
       }
     }
     if (stockTickersToBatch.length > 0) {
@@ -5332,7 +5599,12 @@ export const fetchBatchLivePrices = action({
       }
     > = {};
 
-    // 1. Pre-batch explicit and known stock tickers all at once (single connection)
+    await ensureIndianHolidaysLoaded();
+    const indianMktOpen = getIndianMarketStatus().isOpen;
+    const indianCloseMs = getLatestMarketCloseTimeMs();
+    const batchNow = Date.now();
+
+    // 1. Pre-batch explicit and known stock tickers whose own exchange is open & 35s cache is stale
     const tickersToBatch: string[] = [];
     for (const item of args.items) {
       if (item.assetType !== "mutual_fund" && item.assetType !== "crypto") {
@@ -5345,9 +5617,31 @@ export const fetchBatchLivePrices = action({
             .replace(/[-_\s]+(?:EQ|BE|SM|ST|BL|BZ)$/i, "")
             .replace(/[\[\(]?(?:EQ|BE|SM|ST|BL|BZ)[\]\)]?$/i, "")
             .trim();
+          const primarySym = cleanTicker.includes(".") ? cleanTicker : (/^[A-Z0-9\-]{1,14}$/.test(cleanTicker) ? cleanTicker : "");
+          if (!primarySym) continue;
+
+          const isGlobalItem = isGlobalEquityInstrument(item.name, item.ticker, item.isin);
+          let exchangeOpen = indianMktOpen;
+          let closeMs = indianCloseMs;
+          if (isGlobalItem) {
+            const gMkt = await getGlobalMarketStatusAndCloseMs(primarySym);
+            exchangeOpen = gMkt.isOpen;
+            closeMs = gMkt.latestCloseTimeMs;
+          }
+          const cached: any = await ctx.runQuery(internal.investments.internalGetCachedStockPrice, {
+            isin: item.isin,
+            symbol: primarySym,
+            searchKey: normalizeStockSearchKey(item.name || primarySym),
+          });
+          if (cached && cached.price > 0) {
+            if (!exchangeOpen && cached.lastFetchedAt >= closeMs) continue;
+            if (exchangeOpen && batchNow - cached.lastFetchedAt < 35 * 1000) continue;
+          }
+          if (!exchangeOpen) continue;
+
           if (cleanTicker.includes(".")) {
             tickersToBatch.push(cleanTicker);
-          } else if (/^[A-Z0-9\-]{1,14}$/.test(cleanTicker)) {
+          } else {
             tickersToBatch.push(cleanTicker);
             tickersToBatch.push(`${cleanTicker}.NS`);
             tickersToBatch.push(`${cleanTicker}.BO`);
@@ -5797,18 +6091,20 @@ export const searchMarketAssets = action({
               const meta = cData?.chart?.result?.[0]?.meta;
               if (meta && typeof meta.regularMarketPrice === "number") {
                 const fx = meta.currency && meta.currency !== "INR" ? await fetchLiveFxRateToInr(meta.currency) : 1;
-                stk.price = Math.round(meta.regularMarketPrice * fx * 100) / 100;
-                const rawPrev = meta.previousClose || meta.chartPreviousClose;
-                stk.prevClose = rawPrev ? Math.round(rawPrev * fx * 100) / 100 : undefined;
-                const rawChange =
-                  typeof meta.regularMarketChange === "number"
-                    ? meta.regularMarketChange * fx
-                    : stk.price - (stk.prevClose || stk.price);
-                stk.change = Math.round(rawChange * 100) / 100;
-                stk.changePercent =
-                  stk.prevClose && stk.prevClose > 0
-                    ? Number(((stk.change / stk.prevClose) * 100).toFixed(2))
-                    : 0;
+                if (fx && fx > 0) {
+                  stk.price = Math.round(meta.regularMarketPrice * fx * 100) / 100;
+                  const rawPrev = meta.previousClose || meta.chartPreviousClose;
+                  stk.prevClose = rawPrev ? Math.round(rawPrev * fx * 100) / 100 : undefined;
+                  const rawChange =
+                    typeof meta.regularMarketChange === "number"
+                      ? meta.regularMarketChange * fx
+                      : stk.price - (stk.prevClose || stk.price);
+                  stk.change = Math.round(rawChange * 100) / 100;
+                  stk.changePercent =
+                    stk.prevClose && stk.prevClose > 0
+                      ? Number(((stk.change / stk.prevClose) * 100).toFixed(2))
+                      : 0;
+                }
               }
             }
           } catch {}
@@ -5858,7 +6154,7 @@ export const searchMarketAssets = action({
         });
 
         // Marketstack fallback (only invoked if primary dynamic search returned 0 stocks, preserving 100 req/mo quota)
-        const marketstackKey = process.env.MARKETSTACK_API_KEY || process.env.Marketstackapikey || process.env.Marketstack;
+        const marketstackKey = process.env.MARKETSTACK_API_KEY;
         if (results.stocks.length === 0 && marketstackKey && /^[A-Z0-9.\-]{1,14}$/i.test(clean)) {
           try {
             const msRes = await fetch(
@@ -5874,8 +6170,8 @@ export const searchMarketAssets = action({
                   .map(async (item) => {
                     const ccy = item.price_currency || "USD";
                     const fx = ccy !== "INR" ? await fetchLiveFxRateToInr(ccy) : 1;
-                    const price = typeof item.close === "number" && item.close > 0 ? Math.round(item.close * fx * 100) / 100 : undefined;
-                    const prevClose = typeof item.open === "number" && item.open > 0 ? Math.round(item.open * fx * 100) / 100 : undefined;
+                    const price = fx && fx > 0 && typeof item.close === "number" && item.close > 0 ? Math.round(item.close * fx * 100) / 100 : undefined;
+                    const prevClose = fx && fx > 0 && typeof item.open === "number" && item.open > 0 ? Math.round(item.open * fx * 100) / 100 : undefined;
                     return {
                       symbol: String(item.symbol).toUpperCase(),
                       name: String(item.name),
@@ -5897,13 +6193,7 @@ export const searchMarketAssets = action({
   },
 });
 
-export const getMarketIndices = action({
-  args: {
-    force: v.optional(v.boolean()),
-  },
-  handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Unauthorized");
+async function runGetMarketIndices(ctx: any, args: { force?: boolean }) {
 
     const indices: Array<{
       key: string;
@@ -6194,6 +6484,25 @@ export const getMarketIndices = action({
     return indices
       .map((idx) => resolvedByKey.get(idx.key))
       .filter((item): item is NonNullable<typeof item> => Boolean(item));
+}
+
+export const getMarketIndices = action({
+  args: {
+    force: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+    return await runGetMarketIndices(ctx, args);
+  },
+});
+
+export const internalGetMarketIndices = internalAction({
+  args: {
+    force: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    return await runGetMarketIndices(ctx, args);
   },
 });
 
@@ -6299,6 +6608,9 @@ export const verifyAndCorrectHolding = action({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
+    if (args.manualNav !== undefined && (!Number.isFinite(args.manualNav) || args.manualNav <= 0 || args.manualNav > 1e9)) {
+      throw new Error("Invalid manual NAV/price.");
+    }
 
     const items: any[] = await ctx.runQuery(internal.investments.internalListInvestments, {
       userId,
@@ -6356,23 +6668,26 @@ export const verifyAndCorrectHolding = action({
         ],
       });
 
-      if (isMf) {
-        await ctx.runMutation(internal.investments.internalUpsertMfNavCache, {
-          isin: verifiedIsin,
-          schemeCode: verifiedSchemeCode || 0,
-          schemeName: inv.name,
-          nav: finalPrice,
-          navDate: getLatestExpectedMfNavDate(),
-          searchKey: normalizeMfSearchKey(inv.name),
-        });
-      } else {
-        await ctx.runMutation(internal.investments.internalUpsertStockPriceCache, {
-          isin: verifiedIsin,
-          symbol: verifiedTicker || normalizeStockSearchKey(inv.name),
-          name: inv.name,
-          price: finalPrice,
-          searchKey: normalizeStockSearchKey(inv.name),
-        });
+      // Never write user-supplied manualNav into shared cross-user caches; only cache live API prices
+      if (args.manualNav === undefined) {
+        if (isMf) {
+          await ctx.runMutation(internal.investments.internalUpsertMfNavCache, {
+            isin: verifiedIsin,
+            schemeCode: verifiedSchemeCode || 0,
+            schemeName: inv.name,
+            nav: finalPrice,
+            navDate: getLatestExpectedMfNavDate(),
+            searchKey: normalizeMfSearchKey(inv.name),
+          });
+        } else {
+          await ctx.runMutation(internal.investments.internalUpsertStockPriceCache, {
+            isin: verifiedIsin,
+            symbol: verifiedTicker || normalizeStockSearchKey(inv.name),
+            name: inv.name,
+            price: finalPrice,
+            searchKey: normalizeStockSearchKey(inv.name),
+          });
+        }
       }
 
       return {
@@ -6397,6 +6712,7 @@ export const verifyAndCorrectHolding = action({
 export const internalSyncMarketClose315Job = internalAction({
   args: {},
   handler: async (ctx) => {
+    await ensureIndianHolidaysLoaded();
     const marketStatus = getIndianMarketStatus();
     if (marketStatus.isWeekend || marketStatus.isHoliday) {
       console.log(`[MarketClose 3:15 PM] Market closed today (${marketStatus.reason}). Skipping.`);
@@ -6406,10 +6722,10 @@ export const internalSyncMarketClose315Job = internalAction({
     console.log("[MarketClose 3:15 PM] Stage 1: Updating cache DB with latest live market prices...");
 
     // 1. Sync benchmark indices into cache DB
-    await ctx.runAction(selfApi.investments.getMarketIndices, { force: true });
+    await ctx.runAction(internal.investments.internalGetMarketIndices, { force: true });
 
     // 2. Sync all users' active holdings into cache DB
-    const res = await ctx.runAction(selfApi.investments.internalSyncLiveMarketPrices, { force: true });
+    const res = await ctx.runAction(internal.investments.internalSyncLiveMarketPrices, { force: true });
 
     // 3. Store pending status for today so 3:25 PM can verify
     await ctx.runMutation(internal.investments.internalUpsertStockPriceCache, {
@@ -6433,6 +6749,7 @@ export const internalSyncMarketClose315Job = internalAction({
 export const internalSyncMarketClose325Job = internalAction({
   args: {},
   handler: async (ctx) => {
+    await ensureIndianHolidaysLoaded();
     const marketStatus = getIndianMarketStatus();
     if (marketStatus.isWeekend || marketStatus.isHoliday) {
       console.log(`[MarketClose 3:25 PM] Market closed today (${marketStatus.reason}). Skipping.`);
@@ -6445,7 +6762,7 @@ export const internalSyncMarketClose325Job = internalAction({
 
     // 1. Compare fresh live benchmark indices with cache DB
     try {
-      const freshIndices: any = await ctx.runAction(selfApi.investments.getMarketIndices, { force: true });
+      const freshIndices: any = await ctx.runAction(internal.investments.internalGetMarketIndices, { force: true });
       for (const fresh of freshIndices || []) {
         const key = fresh.symbol === "^BSESN" ? "sensex" : "nifty50";
         const cached: any = await ctx.runQuery(internal.investments.internalGetCachedStockPrice, {
@@ -6511,8 +6828,8 @@ export const internalSyncMarketClose325Job = internalAction({
 
     // Prices shifted during closing auction: update cache DB now and let 3:30 PM finalize
     console.log("[MarketClose 3:25 PM] Price movement detected between 3:15 and 3:25 PM. Updating cache DB; 3:30 PM will finalize.");
-    await ctx.runAction(selfApi.investments.getMarketIndices, { force: true });
-    const res = await ctx.runAction(selfApi.investments.internalSyncLiveMarketPrices, { force: true });
+    await ctx.runAction(internal.investments.internalGetMarketIndices, { force: true });
+    const res = await ctx.runAction(internal.investments.internalSyncLiveMarketPrices, { force: true });
 
     await ctx.runMutation(internal.investments.internalUpsertStockPriceCache, {
       symbol: "__MARKET_CLOSE_STATUS__",
@@ -6534,6 +6851,7 @@ export const internalSyncMarketClose325Job = internalAction({
 export const internalSyncMarketClose330Job = internalAction({
   args: {},
   handler: async (ctx) => {
+    await ensureIndianHolidaysLoaded();
     const marketStatus = getIndianMarketStatus();
     if (marketStatus.isWeekend || marketStatus.isHoliday) {
       console.log(`[MarketClose 3:30 PM] Market closed today (${marketStatus.reason}). Skipping.`);
@@ -6552,8 +6870,8 @@ export const internalSyncMarketClose330Job = internalAction({
     }
 
     console.log("[MarketClose 3:30 PM] Prices differed at 3:25 PM. Running final 3:30 PM closing sync...");
-    await ctx.runAction(selfApi.investments.getMarketIndices, { force: true });
-    const res = await ctx.runAction(selfApi.investments.internalSyncLiveMarketPrices, { force: true });
+    await ctx.runAction(internal.investments.internalGetMarketIndices, { force: true });
+    const res = await ctx.runAction(internal.investments.internalSyncLiveMarketPrices, { force: true });
 
     await ctx.runMutation(internal.investments.internalUpsertStockPriceCache, {
       symbol: "__MARKET_CLOSE_STATUS__",
@@ -6584,6 +6902,7 @@ export const internalSyncPostMarketCloseJob = internalSyncMarketClose330Job;
 export const internalSyncMfMidday1200Job = internalAction({
   args: {},
   handler: async (ctx) => {
+    await ensureIndianHolidaysLoaded();
     const marketStatus = getIndianMarketStatus();
     if (marketStatus.isWeekend || marketStatus.isHoliday) {
       console.log(`[Midday MF 12:00 PM] Market closed today (${marketStatus.reason}). Skipping.`);
@@ -6660,7 +6979,7 @@ export const internalSyncMfMidday1200Job = internalAction({
       await ctx.runMutation(internal.investments.internalSyncHoldingsFromMfCache, {});
 
       try {
-        await ctx.runAction(selfApi.investments.internalSyncLiveMarketPrices, { force: true });
+        await ctx.runAction(internal.investments.internalSyncLiveMarketPrices, { force: true });
       } catch (err) {
         console.warn("[Midday MF 12:00 PM] Error in syncLiveMarketPrices:", err);
       }
@@ -6702,6 +7021,7 @@ export const internalSyncMfMidday1200Job = internalAction({
 export const internalSyncMfMidday1215Job = internalAction({
   args: {},
   handler: async (ctx) => {
+    await ensureIndianHolidaysLoaded();
     const marketStatus = getIndianMarketStatus();
     if (marketStatus.isWeekend || marketStatus.isHoliday) {
       console.log(`[Midday MF 12:15 PM] Market closed today (${marketStatus.reason}). Skipping.`);
@@ -6785,7 +7105,7 @@ export const internalSyncMfMidday1215Job = internalAction({
       await ctx.runMutation(internal.investments.internalSyncHoldingsFromMfCache, {});
 
       try {
-        await ctx.runAction(selfApi.investments.internalSyncLiveMarketPrices, { force: true });
+        await ctx.runAction(internal.investments.internalSyncLiveMarketPrices, { force: true });
       } catch (err) {
         console.warn("[Midday MF 12:15 PM] Error in syncLiveMarketPrices:", err);
       }
@@ -6822,6 +7142,7 @@ export const internalSyncMfMidday1215Job = internalAction({
 export const internalSyncMfMidday1230Job = internalAction({
   args: {},
   handler: async (ctx) => {
+    await ensureIndianHolidaysLoaded();
     const marketStatus = getIndianMarketStatus();
     if (marketStatus.isWeekend || marketStatus.isHoliday) {
       console.log(`[Midday MF 12:30 PM] Market closed today (${marketStatus.reason}). Skipping.`);
@@ -6871,7 +7192,7 @@ export const internalSyncMfMidday1230Job = internalAction({
       await ctx.runMutation(internal.investments.internalSyncHoldingsFromMfCache, {});
 
       try {
-        await ctx.runAction(selfApi.investments.internalSyncLiveMarketPrices, { force: true });
+        await ctx.runAction(internal.investments.internalSyncLiveMarketPrices, { force: true });
       } catch (err) {
         console.warn("[Midday MF 12:30 PM] Error in syncLiveMarketPrices:", err);
       }
@@ -6953,16 +7274,17 @@ function extractCryptoTicker(inv: { ticker?: string; name: string }): string | n
   return null;
 }
 
-async function fetchYahoo1YSeries(symbol: string): Promise<HistoricalPricePoint[]> {
-  if (!/^[A-Z0-9.\-^=]{1,24}$/i.test(symbol)) return [];
+async function fetchYahoo1YSeriesWithCurrency(symbol: string): Promise<{ points: HistoricalPricePoint[]; currency?: string }> {
+  if (!/^[A-Z0-9.\-^=]{1,24}$/i.test(symbol)) return { points: [] };
   try {
     const res = await fetch(
       `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=1y`,
       { headers: STANDARD_HEADERS, signal: AbortSignal.timeout(5000) }
     );
-    if (!res.ok) return [];
+    if (!res.ok) return { points: [] };
     const data = await res.json();
     const result = data?.chart?.result?.[0];
+    const currency: string | undefined = result?.meta?.currency;
     const timestamps: number[] = result?.timestamp || [];
     const closes: Array<number | null> = result?.indicators?.quote?.[0]?.close || [];
     const points: HistoricalPricePoint[] = [];
@@ -6973,10 +7295,15 @@ async function fetchYahoo1YSeries(symbol: string): Promise<HistoricalPricePoint[
       }
     }
     points.sort((a, b) => a.ts - b.ts);
-    return points;
+    return { points, currency };
   } catch {
-    return [];
+    return { points: [] };
   }
+}
+
+async function fetchYahoo1YSeries(symbol: string): Promise<HistoricalPricePoint[]> {
+  const { points } = await fetchYahoo1YSeriesWithCurrency(symbol);
+  return points;
 }
 
 async function fetchMf1YSeries(schemeCode: number): Promise<HistoricalPricePoint[]> {
@@ -7056,19 +7383,40 @@ export const getPortfolioHistory = action({
       );
     }
 
-    for (const ticker of stockTickers) {
-      tasks.push(
-        fetchYahoo1YSeries(ticker).then((series) => {
-          if (series.length > 0) stockSeriesMap.set(ticker, series);
-        })
-      );
-    }
-
     let sharedUsdInrPromise: Promise<HistoricalPricePoint[]> | null = null;
     const getUsdInrSeries = () => {
       if (!sharedUsdInrPromise) sharedUsdInrPromise = fetchYahoo1YSeries("USDINR=X");
       return sharedUsdInrPromise;
     };
+
+    for (const ticker of stockTickers) {
+      tasks.push(
+        (async () => {
+          const { points, currency } = await fetchYahoo1YSeriesWithCurrency(ticker);
+          if (points.length === 0) return;
+          const upperCcy = currency ? currency.trim() : "INR";
+          if (upperCcy.toUpperCase() === "INR") {
+            stockSeriesMap.set(ticker, points);
+            return;
+          }
+          // Convert foreign-currency equity history to INR (handling pence/minor units cleanly)
+          const isMinor = upperCcy === "GBp" || upperCcy === "GBX" || upperCcy === "ILA" || upperCcy === "ZAc";
+          const majorCcy = isMinor ? (upperCcy === "ILA" ? "ILS" : upperCcy === "ZAc" ? "ZAR" : "GBP") : upperCcy.toUpperCase();
+          const divisor = isMinor ? 100 : 1;
+          const fxSeries = majorCcy === "USD" ? await getUsdInrSeries() : await fetchYahoo1YSeries(`${majorCcy}INR=X`);
+          const fallbackFx = fxSeries.length === 0 ? await fetchLiveFxRateToInr(upperCcy) : 1;
+          const converted = points
+            .map((pt) => {
+              const rawFx = fxSeries.length > 0 ? findClosestPriorPrice(fxSeries, pt.ts) : fallbackFx;
+              if (!rawFx || rawFx <= 0) return null;
+              const effectiveFx = fxSeries.length > 0 ? rawFx / divisor : rawFx;
+              return { ts: pt.ts, price: pt.price * effectiveFx };
+            })
+            .filter((x): x is HistoricalPricePoint => x !== null);
+          if (converted.length > 0) stockSeriesMap.set(ticker, converted);
+        })()
+      );
+    }
 
     for (const sym of cryptoSymbols) {
       tasks.push(

@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Investment, PortfolioSummary, AssetType } from '../../types';
 import { usePrivacy } from '../../context/PrivacyContext';
+import { ensureClientIndianHolidaysLoaded, getClientGlobalMarketStatusAndCloseMs, isClientGlobalEquity, isIndianStockMarketOpen } from '../../utils/liveMarketService';
 import { NeoButton } from '../ui/NeoButton';
 import { NeoModal } from '../ui/NeoModal';
 import { toast } from 'sonner';
@@ -76,16 +77,21 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
   const [isReassignModalOpen, setIsReassignModalOpen] = useState(false);
   const [newBrokerTarget, setNewBrokerTarget] = useState('');
   const [isReassigning, setIsReassigning] = useState(false);
-  const [quickUpdateId, setQuickUpdateId] = useState<string | null>(null);
-  const [quickValueInput, setQuickValueInput] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<'name' | 'value' | 'returns' | 'gainPercent'>('value');
   const [isSyncingNav, setIsSyncingNav] = useState(false);
   const [isAutoSyncEnabled, setIsAutoSyncEnabled] = useState(true);
+  const [hasFetchedIndicesOnce, setHasFetchedIndicesOnce] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const [marketIndices, setMarketIndices] = useState<
     { name: string; symbol: string; country?: string; price: number; change: number; changePercent: number; isPositive: boolean }[]
   >([]);
+
+  const investmentsRef = useRef<Investment[]>(investments);
+  investmentsRef.current = investments;
+  const isMountedRef = useRef(true);
+  const hasInitialSyncRunRef = useRef(false);
+  const syncInFlightRef = useRef(false);
 
   const autoClassifyCommoditiesMutation = useMutation(api.investments.autoClassifyCommodities);
   const autoDeduplicateHoldingsMutation = useMutation(api.investments.autoDeduplicateExistingHoldings);
@@ -95,103 +101,95 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
   const totalInvested = portfolioSummary?.totalInvested ?? 0;
   const totalCurrentValue = portfolioSummary?.totalCurrentValue ?? 0;
   const totalReturns = portfolioSummary?.totalReturnsAmount ?? 0;
-  const totalReturnsPercent = portfolioSummary?.totalReturnsPercent ?? 0;
   const totalSip = portfolioSummary?.totalMonthlySip ?? 0;
   const totalHoldings = portfolioSummary?.totalHoldingsCount ?? investments.length;
   const isPositiveReturns = totalReturns >= 0;
-  const portfolioGainPercent = totalInvested > 0 ? Number(((totalReturns / totalInvested) * 100).toFixed(2)) : 0;
+  const portfolioGainPercent = portfolioSummary?.totalReturnsPercent ?? (totalInvested > 0 ? Number(((totalReturns / totalInvested) * 100).toFixed(2)) : 0);
 
   // Distinct brokers present in portfolio
-  const availableBrokers = Array.from(
-    new Set(investments.map((i) => i.broker).filter(Boolean))
-  ) as string[];
+  const availableBrokers = useMemo(
+    () => Array.from(new Set(investments.map((i) => i.broker).filter(Boolean))) as string[],
+    [investments]
+  );
 
-  const filteredInvestments = investments
-    .filter((inv) => {
-      const matchesFilter = selectedFilter === 'all' || inv.assetType === selectedFilter;
-      const matchesBroker = selectedBrokerFilter === 'all' || inv.broker === selectedBrokerFilter;
-      const matchesSearch =
-        inv.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (inv.sector?.toLowerCase().includes(searchQuery.toLowerCase()) ?? false) ||
-        (inv.subType?.toLowerCase().includes(searchQuery.toLowerCase()) ?? false) ||
-        (inv.broker?.toLowerCase().includes(searchQuery.toLowerCase()) ?? false) ||
-        (inv.notes?.toLowerCase().includes(searchQuery.toLowerCase()) ?? false);
-      return matchesFilter && matchesBroker && matchesSearch;
-    })
-    .sort((a, b) => {
-      switch (sortBy) {
-        case 'name': return a.name.localeCompare(b.name);
-        case 'value': return b.currentValue - a.currentValue;
-        case 'returns': return (b.currentValue - b.investedAmount) - (a.currentValue - a.investedAmount);
-        case 'gainPercent': {
-          const aPct = a.investedAmount > 0 ? ((a.currentValue - a.investedAmount) / a.investedAmount) * 100 : 0;
-          const bPct = b.investedAmount > 0 ? ((b.currentValue - b.investedAmount) / b.investedAmount) * 100 : 0;
-          return bPct - aPct;
+  const brokerMatchingCount = useMemo(
+    () => (selectedBrokerFilter === 'all' ? investments.length : investments.filter((i) => i.broker === selectedBrokerFilter).length),
+    [investments, selectedBrokerFilter]
+  );
+
+  const filteredInvestments = useMemo(() => {
+    const q = searchQuery.toLowerCase();
+    return investments
+      .filter((inv) => {
+        const matchesFilter = selectedFilter === 'all' || inv.assetType === selectedFilter;
+        const matchesBroker = selectedBrokerFilter === 'all' || inv.broker === selectedBrokerFilter;
+        const matchesSearch =
+          !q ||
+          inv.name.toLowerCase().includes(q) ||
+          (inv.sector?.toLowerCase().includes(q) ?? false) ||
+          (inv.subType?.toLowerCase().includes(q) ?? false) ||
+          (inv.broker?.toLowerCase().includes(q) ?? false) ||
+          (inv.notes?.toLowerCase().includes(q) ?? false);
+        return matchesFilter && matchesBroker && matchesSearch;
+      })
+      .sort((a, b) => {
+        switch (sortBy) {
+          case 'name': return a.name.localeCompare(b.name);
+          case 'value': return b.currentValue - a.currentValue;
+          case 'returns': return (b.currentValue - b.investedAmount) - (a.currentValue - a.investedAmount);
+          case 'gainPercent': {
+            const aPct = a.investedAmount > 0 ? ((a.currentValue - a.investedAmount) / a.investedAmount) * 100 : 0;
+            const bPct = b.investedAmount > 0 ? ((b.currentValue - b.investedAmount) / b.investedAmount) * 100 : 0;
+            return bPct - aPct;
+          }
+          default: return 0;
         }
-        default: return 0;
-      }
-    });
-
-  const handleStartQuickUpdate = (inv: Investment) => {
-    setQuickUpdateId(inv._id);
-    setQuickValueInput(String(inv.currentValue));
-  };
-
-  const handleSaveQuickUpdate = async (id: string) => {
-    const val = parseFloat(quickValueInput);
-    if (isNaN(val) || val < 0) {
-      toast.error('Invalid value');
-      return;
-    }
-    await onQuickUpdateValue(id, val);
-    setQuickUpdateId(null);
-    toast.success('Value updated!');
-  };
+      });
+  }, [investments, selectedFilter, selectedBrokerFilter, searchQuery, sortBy]);
 
   // Real-time market valuation sync for both Mutual Funds & Stocks
   const handleSyncLiveMarket = async (silent = false) => {
+    if (syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
     try {
-      setIsSyncingNav(true);
-      if (!silent) toast.info('Connecting to live market... Fetching real-time market prices');
+      if (!silent) {
+        setIsSyncingNav(true);
+        toast.info('Connecting to live market... Fetching real-time market prices');
+      }
 
-      // 1. Fetch benchmark indices (NIFTY 50 & SENSEX)
+      // 1. Fetch benchmark indices (NIFTY 50 & SENSEX + Global)
       try {
         const indices = await getMarketIndicesAction({ force: !silent });
-        if (indices && indices.length > 0) {
-          setMarketIndices(indices);
+        if (isMountedRef.current) {
+          if (indices && indices.length > 0) setMarketIndices(indices);
+          setHasFetchedIndicesOnce(true);
         }
       } catch (err) {
         console.warn('[Dashboard] Index benchmark fetch failed:', err);
+        if (isMountedRef.current) setHasFetchedIndicesOnce(true);
       }
 
       // 2. Call Convex backend action to sync holdings with live market ONLY for invested instruments
-      const activeInvestments = investments.filter(
+      const currentInvestments = investmentsRef.current;
+      const activeInvestments = currentInvestments.filter(
         (inv) => (inv.investedAmount > 0 || (inv.units && inv.units > 0) || inv.currentValue > 0) &&
           inv.assetType !== 'fd_rd' && inv.assetType !== 'ppf_epf' && inv.assetType !== 'real_estate' &&
           (inv.assetType !== 'other' || inv.isin || inv.ticker || /stock|exchange|share|ltd|limited|corp/i.test(inv.name))
       );
 
       if (activeInvestments.length === 0) {
-        setIsSyncingNav(false);
         if (!silent) toast.info('Index benchmarks refreshed. No active portfolio holdings to sync.');
         return;
       }
 
       const activeInvestedIds = activeInvestments.map((inv) => inv._id as any);
+      const res = await syncLiveMarketPricesAction({
+        investmentIds: activeInvestedIds,
+        force: !silent,
+      });
+      const updatedCount = res.count || 0;
 
-      let updatedCount = 0;
-      try {
-        const res = await syncLiveMarketPricesAction({
-          investmentIds: activeInvestedIds,
-          force: !silent,
-        });
-        updatedCount = res.count || 0;
-      } catch (actionErr) {
-        console.warn('[Dashboard] Backend sync action error:', actionErr);
-      }
-
-      setLastSyncedAt(new Date());
-      setIsSyncingNav(false);
+      if (isMountedRef.current) setLastSyncedAt(new Date());
 
       if (!silent) {
         if (updatedCount > 0) {
@@ -201,86 +199,109 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
         }
       }
     } catch (err: any) {
-      setIsSyncingNav(false);
+      console.warn('[Dashboard] Backend sync action error:', err);
       if (!silent) toast.error('Sync failed: ' + (err?.message || 'Network error'));
+    } finally {
+      syncInFlightRef.current = false;
+      if (isMountedRef.current) setIsSyncingNav(false);
     }
   };
 
-  // Auto-sync real-time market movement on mount and periodically
+  // One-time mount housekeeping & initial market sync
   useEffect(() => {
-    getMarketIndicesAction({})
-      .then((res) => {
-        if (res && res.length > 0) {
-          setMarketIndices(res);
-        }
-      })
-      .catch(() => {});
+    isMountedRef.current = true;
+    ensureClientIndianHolidaysLoaded().catch(() => {});
+    autoClassifyCommoditiesMutation().catch(() => {});
+    autoDeduplicateHoldingsMutation().catch(() => {});
 
-    // Automatically ensure commodity assets in database are properly categorized
-    autoClassifyCommoditiesMutation().catch(() => { });
-    autoDeduplicateHoldingsMutation().catch(() => { });
-
-    if (investments.length > 0) {
-      handleSyncLiveMarket(true);
+    if (investmentsRef.current.length === 0) {
+      getMarketIndicesAction({})
+        .then((res) => {
+          if (isMountedRef.current) {
+            if (res && res.length > 0) setMarketIndices(res);
+            setHasFetchedIndicesOnce(true);
+          }
+        })
+        .catch(() => {
+          if (isMountedRef.current) setHasFetchedIndicesOnce(true);
+        });
     }
 
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, [autoClassifyCommoditiesMutation, autoDeduplicateHoldingsMutation, getMarketIndicesAction]);
+
+  // Run initial silent sync once investments load
+  useEffect(() => {
+    if (!hasInitialSyncRunRef.current && investments.length > 0) {
+      hasInitialSyncRunRef.current = true;
+      handleSyncLiveMarket(true);
+    }
+  }, [investments.length]);
+
+  // 35-Second Auto-Sync Interval (uses investmentsRef to avoid stale closures and re-mount churn)
+  useEffect(() => {
     if (!isAutoSyncEnabled) return;
 
-    // Helper: Is Indian stock market open right now? (Mon-Fri 9:15 AM - 3:30 PM IST)
-    const isIndianMarketOpenNow = () => {
-      const now = new Date();
-      const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
-      const ist = new Date(utcMs + 5.5 * 60 * 60 * 1000);
-      const day = ist.getDay();
-      if (day === 0 || day === 6) return false;
-      const mins = ist.getHours() * 60 + ist.getMinutes();
-      return mins >= 555 && mins <= 930;
-    };
-
-    // 45-Second Interval: Strictly optimized for live instruments only
-    // - Stocks/ETFs & Benchmark Indices: ONLY during Indian market hours (9:15 AM - 3:30 PM IST, Mon-Fri)
+    // 35-Second Interval: Strictly optimized for live instruments only
+    // - Indian Stocks/ETFs & Benchmark Indices: ONLY during Indian market hours (9:15 AM - 3:30 PM IST, Mon-Fri, excluding live NSE/BSE holidays)
+    // - Global Stocks/ETFs: during their respective exchange hours (Mon-Fri, excluding exchange holidays)
     // - Crypto: 24/7 (global market never closes)
-    // - Mutual funds / closed markets: NEVER polled every 45s (avoids redundant API spam)
-    const timer = setInterval(() => {
-      const mktOpen = isIndianMarketOpenNow();
+    // - Mutual funds / closed markets: NEVER polled every 35s (avoids redundant API spam)
+    const timer = setInterval(async () => {
+      const mktOpen = isIndianStockMarketOpen().isOpen;
 
-      // 1. Refresh live global benchmark indices on weekdays (global markets span all timezones)
+      // 1. Refresh live global benchmark indices on weekdays (Sat/Sun are closed worldwide)
       const utcDay = new Date().getUTCDay();
       if (utcDay !== 0 && utcDay !== 6) {
         getMarketIndicesAction({ force: false })
           .then((res) => {
-            if (res && res.length > 0) setMarketIndices(res);
+            if (isMountedRef.current && res && res.length > 0) setMarketIndices(res);
           })
           .catch(() => {});
       }
 
-      if (investments.length === 0) return;
+      const currentInvestments = investmentsRef.current;
+      if (currentInvestments.length === 0) return;
 
-      const hasCrypto = investments.some((i) => i.assetType === 'crypto' && (i.investedAmount > 0 || (i.units && i.units > 0)));
-      const hasIntlStocks = investments.some(
+      const hasCrypto = currentInvestments.some((i) => i.assetType === 'crypto' && (i.investedAmount > 0 || (i.units && i.units > 0)));
+      const intlStockHoldings = currentInvestments.filter(
         (i) =>
           i.assetType === 'stocks' &&
-          Boolean(i.ticker) &&
-          !i.ticker!.toUpperCase().endsWith('.NS') &&
-          !i.ticker!.toUpperCase().endsWith('.BO') &&
+          isClientGlobalEquity(i.name, i.ticker, i.isin) &&
           (i.investedAmount > 0 || (i.units && i.units > 0))
       );
-      const hasStocks = investments.some((i) => (i.assetType === 'stocks' || (i.assetType === 'gold' && !/fund/i.test(i.name))) && (i.investedAmount > 0 || (i.units && i.units > 0)));
+      const hasStocks = currentInvestments.some((i) => (i.assetType === 'stocks' || (i.assetType === 'gold' && !/fund/i.test(i.name))) && (i.investedAmount > 0 || (i.units && i.units > 0)));
 
       if (mktOpen && (hasStocks || hasCrypto)) {
         // Indian market is open: tick stocks, ETFs, gold, and crypto live
         syncLiveMarketPricesAction({ assetTypes: hasCrypto ? ['stocks', 'crypto', 'gold'] : ['stocks', 'gold'], force: false }).catch(() => {});
-      } else if (hasIntlStocks || hasCrypto) {
-        // Outside Indian hours: tick international stocks (24h global sessions) and crypto 24/7
-        const types: string[] = [];
-        if (hasIntlStocks) types.push('stocks');
-        if (hasCrypto) types.push('crypto');
-        syncLiveMarketPricesAction({ assetTypes: types, force: false }).catch(() => {});
+      } else {
+        // Outside Indian hours (including Sat/Sun & Indian holidays): only tick global stocks whose own exchange is currently open (Mon-Fri, non-holiday, within session), plus 24/7 crypto
+        let anyIntlMarketOpen = false;
+        if (intlStockHoldings.length > 0) {
+          const statuses = await Promise.all(
+            intlStockHoldings.map((i) =>
+              getClientGlobalMarketStatusAndCloseMs(i.ticker || i.name)
+                .then((s) => s.isOpen)
+                .catch(() => false)
+            )
+          );
+          anyIntlMarketOpen = statuses.some(Boolean);
+        }
+
+        if (anyIntlMarketOpen || hasCrypto) {
+          const types: string[] = [];
+          if (anyIntlMarketOpen) types.push('stocks');
+          if (hasCrypto) types.push('crypto');
+          syncLiveMarketPricesAction({ assetTypes: types, force: false }).catch(() => {});
+        }
       }
-    }, 45000);
+    }, 35000);
 
     return () => clearInterval(timer);
-  }, [isAutoSyncEnabled, investments.length, autoClassifyCommoditiesMutation, autoDeduplicateHoldingsMutation, syncLiveMarketPricesAction, getMarketIndicesAction]);
+  }, [isAutoSyncEnabled, syncLiveMarketPricesAction, getMarketIndicesAction]);
 
   const ASSET_TABS: { label: string; value: 'all' | AssetType }[] = [
     { label: 'All', value: 'all' },
@@ -313,9 +334,12 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
                   <Activity size={11} className="text-[#121212]" /> REAL-TIME VALUATION
                 </span>
                 <button
+                  type="button"
                   onClick={togglePrivacyMode}
                   className="p-1 bg-[#121212] text-[#FFE600] hover:bg-[#FFE600] hover:text-[#121212] border border-[#121212] transition-all cursor-pointer"
                   title={isPrivacyMode ? 'Show Balances' : 'Hide Balances'}
+                  aria-label={isPrivacyMode ? 'Show Balances' : 'Hide Balances'}
+                  aria-pressed={isPrivacyMode}
                 >
                   {isPrivacyMode ? <EyeOff size={14} /> : <Eye size={14} />}
                 </button>
@@ -324,7 +348,7 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
                 INVESTMENT TRACKER
               </h2>
               <p className="text-xs font-bold text-neutral-800 mt-0.5">
-                {totalHoldings} holdings · {currencySymbol}{isPrivacyMode ? '••••' : totalCurrentValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })} real market valuation
+                {totalHoldings} holdings · {isPrivacyMode ? `${currencySymbol}••••` : formatPrivateAmount(totalCurrentValue, currencySymbol)} real market valuation
               </p>
             </div>
 
@@ -364,7 +388,7 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
       <div className="bg-[#121212] text-white p-3 border-[3px] border-[#121212] shadow-neo flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 flex-1 min-w-0 w-full">
           <div className="flex items-center gap-1.5 px-2.5 py-1 bg-[#05DF72]/20 border border-[#05DF72] text-[#05DF72] text-[11px] font-mono font-black uppercase shrink-0">
-            <span className="w-2 h-2 rounded-full bg-[#05DF72] animate-ping inline-block" />
+            <span aria-hidden="true" className="w-2 h-2 rounded-full bg-[#05DF72] animate-ping inline-block" />
             <span>LIVE MARKET</span>
           </div>
 
@@ -390,7 +414,9 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
 
           {marketIndices.length === 0 && (
             <div className="text-neutral-400 text-xs font-mono shrink-0">
-              Connecting to live market...
+              {hasFetchedIndicesOnce
+                ? (new Date().getUTCDay() === 0 || new Date().getUTCDay() === 6 ? 'Markets closed (Weekend)' : 'Benchmark indices unavailable')
+                : 'Connecting to live market...'}
             </div>
           )}
         </div>
@@ -403,18 +429,23 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
           )}
           <div className="flex items-center gap-1.5">
             <button
+              type="button"
               onClick={() => setIsAutoSyncEnabled(!isAutoSyncEnabled)}
+              aria-pressed={isAutoSyncEnabled}
+              aria-label="Toggle real-time auto sync every 35 seconds"
               className={`px-2 py-0.5 text-[10px] font-black uppercase border transition-all cursor-pointer ${isAutoSyncEnabled
                   ? 'bg-[#05DF72] text-[#121212] border-[#05DF72]'
                   : 'bg-neutral-800 text-neutral-400 border-neutral-700'
                 }`}
-              title="Toggle real-time auto sync every 45 seconds"
+              title="Toggle real-time auto sync every 35 seconds"
             >
               Auto: {isAutoSyncEnabled ? 'ON' : 'OFF'}
             </button>
             <button
+              type="button"
               onClick={() => handleSyncLiveMarket(false)}
               disabled={isSyncingNav}
+              aria-label="Fetch real-time quotes for all stocks and mutual funds"
               className="px-2.5 py-1 bg-[#FFE600] hover:bg-[#FFD700] text-[#121212] font-black text-[11px] uppercase border border-[#121212] flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0"
               title="Fetch real-time quotes for all stocks and mutual funds"
             >
@@ -492,7 +523,7 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
           <span className="text-[9px] sm:text-[10px] font-black uppercase text-neutral-500 flex items-center gap-1 truncate">
             <Clock size={12} /> SIPS
           </span>
-          <span className="text-base min-[400px]:text-lg sm:text-2xl font-mono font-black text-[#00F0FF] truncate">
+          <span className="text-base min-[400px]:text-lg sm:text-2xl font-mono font-black text-[#0891B2] truncate">
             {isPrivacyMode ? '••••' : formatPrivateAmount(totalSip, currencySymbol)}
             <span className="text-[10px] sm:text-xs font-bold text-neutral-600">/mo</span>
           </span>
@@ -533,6 +564,7 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
               <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-neutral-500 pointer-events-none" />
               <input
                 type="text"
+                aria-label="Search holdings"
                 placeholder="Search holdings..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -542,6 +574,7 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
 
             {/* Sort */}
             <select
+              aria-label="Sort holdings"
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
               className="px-2.5 py-1.5 text-xs font-black bg-white border border-[#121212] cursor-pointer flex-1 sm:flex-initial"
@@ -558,6 +591,7 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
                 <div className="flex items-center gap-1 flex-1 sm:flex-initial">
                   <Building2 size={13} className="text-neutral-500 hidden sm:inline shrink-0" />
                   <select
+                    aria-label="Filter by broker"
                     value={selectedBrokerFilter}
                     onChange={(e) => setSelectedBrokerFilter(e.target.value)}
                     className="px-2.5 py-1.5 text-xs font-black bg-[#FFE600] border border-[#121212] cursor-pointer text-[#121212] w-full sm:w-auto"
@@ -606,6 +640,8 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
             return (
               <button
                 key={tab.value}
+                type="button"
+                aria-pressed={selectedFilter === tab.value}
                 onClick={() => setSelectedFilter(tab.value)}
                 className={`px-3 py-1.5 text-[11px] font-black uppercase border transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 shrink-0 ${selectedFilter === tab.value
                     ? 'bg-[#121212] text-white border-[#121212] shadow-neo-sm'
@@ -635,11 +671,11 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
           </div>
           <div>
             <h3 className="text-xl font-black uppercase text-[#121212]">
-              {searchQuery ? 'No Matches Found' : 'No Investments Yet'}
+              {investments.length > 0 ? 'No Matches Found' : 'No Investments Yet'}
             </h3>
             <p className="text-xs font-semibold text-neutral-600 mt-1 max-w-md">
-              {searchQuery
-                ? 'Try a different search term.'
+              {investments.length > 0
+                ? 'Try clearing or changing your search, asset tab, or broker filter.'
                 : 'Import your CAMS/KFintech CAS (PDF), Zerodha/Groww statement (Excel), or add assets manually!'}
             </p>
           </div>
@@ -684,10 +720,11 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
             </p>
 
             <div className="flex flex-col gap-1.5">
-              <label className="text-[11px] font-black uppercase text-neutral-700">
+              <label htmlFor="reassign-broker-input" className="text-[11px] font-black uppercase text-neutral-700">
                 Correct Broker Name
               </label>
               <input
+                id="reassign-broker-input"
                 type="text"
                 value={newBrokerTarget}
                 onChange={(e) => setNewBrokerTarget(e.target.value)}
@@ -740,7 +777,7 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
                   }
                 }}
               >
-                {isReassigning ? 'Updating...' : `Apply to All (${filteredInvestments.length})`}
+                {isReassigning ? 'Updating...' : `Apply to All (${brokerMatchingCount})`}
               </NeoButton>
             </div>
           </div>
