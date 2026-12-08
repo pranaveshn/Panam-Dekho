@@ -102,8 +102,24 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
   const totalInvested = portfolioSummary?.totalInvested ?? 0;
   const totalCurrentValue = portfolioSummary?.totalCurrentValue ?? 0;
   const totalReturns = portfolioSummary?.totalReturnsAmount ?? 0;
-  const totalSip = portfolioSummary?.totalMonthlySip ?? 0;
   const totalHoldings = portfolioSummary?.totalHoldingsCount ?? investments.length;
+
+  const topPerformer = useMemo(() => {
+    let best: { name: string; gainAmt: number; gainPct: number } | null = null;
+    for (const inv of investments) {
+      if (!inv.investedAmount || inv.investedAmount <= 0) continue;
+      const gainAmt = inv.currentValue - inv.investedAmount;
+      const gainPct = Number(((gainAmt / inv.investedAmount) * 100).toFixed(2));
+      if (
+        !best ||
+        gainPct > best.gainPct ||
+        (gainPct === best.gainPct && gainAmt > best.gainAmt)
+      ) {
+        best = { name: inv.name, gainAmt, gainPct };
+      }
+    }
+    return best;
+  }, [investments]);
   const isPositiveReturns = totalReturns >= 0;
   const portfolioGainPercent = portfolioSummary?.totalReturnsPercent ?? (totalInvested > 0 ? Number(((totalReturns / totalInvested) * 100).toFixed(2)) : 0);
 
@@ -520,15 +536,46 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
           <span className="text-[9px] sm:text-[10px] font-bold text-neutral-500 truncate">Unrealized growth</span>
         </div>
 
-        <div className="p-2.5 sm:p-4 bg-white border-[3px] border-[#121212] shadow-neo flex flex-col gap-1 hover:translate-x-[-1px] hover:translate-y-[-1px] hover:shadow-neo-lg transition-all">
+        <div className="p-2.5 sm:p-4 bg-white border-[3px] border-[#121212] shadow-neo flex flex-col gap-1 hover:translate-x-[-1px] hover:translate-y-[-1px] hover:shadow-neo-lg transition-all min-w-0">
           <span className="text-[9px] sm:text-[10px] font-black uppercase text-neutral-500 flex items-center gap-1 truncate">
-            <Clock size={12} /> SIPS
+            <Award size={12} className="text-[#FFE600] fill-[#FFE600] shrink-0" /> TOP PERFORMER
           </span>
-          <span className="text-base min-[400px]:text-lg sm:text-2xl font-mono font-black text-[#0891B2] truncate">
-            {isPrivacyMode ? '••••' : formatPrivateAmount(totalSip, currencySymbol)}
-            <span className="text-[10px] sm:text-xs font-bold text-neutral-600">/mo</span>
-          </span>
-          <span className="text-[9px] sm:text-[10px] font-bold text-neutral-500 truncate">Automated wealth</span>
+          {topPerformer ? (
+            <>
+              <div className="flex items-baseline gap-1 sm:gap-2 flex-wrap">
+                <span
+                  className={`text-base min-[400px]:text-lg sm:text-2xl font-mono font-black truncate ${
+                    topPerformer.gainAmt >= 0 ? 'text-[#05DF72]' : 'text-[#FF4343]'
+                  }`}
+                >
+                  {topPerformer.gainPct >= 0 ? '+' : ''}{topPerformer.gainPct}%
+                </span>
+                <span
+                  className={`text-[9px] sm:text-[10px] font-mono font-black px-1 sm:px-1.5 py-0.5 border border-[#121212] shrink-0 ${
+                    topPerformer.gainAmt >= 0 ? 'bg-[#05DF72] text-[#121212]' : 'bg-[#FF4343] text-white'
+                  }`}
+                >
+                  {topPerformer.gainAmt >= 0 ? '+' : ''}
+                  {isPrivacyMode ? '••••' : formatPrivateAmount(topPerformer.gainAmt, currencySymbol)}
+                </span>
+              </div>
+              <span
+                title={topPerformer.name}
+                className="text-[9px] sm:text-[10px] font-bold text-neutral-700 truncate"
+              >
+                {topPerformer.name}
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="text-base min-[400px]:text-lg sm:text-2xl font-mono font-black text-neutral-400">
+                —
+              </span>
+              <span className="text-[9px] sm:text-[10px] font-bold text-neutral-500 truncate">
+                Add holdings to track
+              </span>
+            </>
+          )}
         </div>
       </div>
 

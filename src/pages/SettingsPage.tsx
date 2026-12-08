@@ -9,6 +9,7 @@ import { useAuthActions } from '@convex-dev/auth/react';
 import { useMutation, useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import { RecoveryKeyModal } from '../components/auth/RecoveryKeyModal';
+import { LegalModals, LegalDocType } from '../components/legal/LegalModals';
 import { toast } from 'sonner';
 import { formatUserError } from '../utils/errorUtils';
 import {
@@ -46,6 +47,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const generateRecoveryKeyMutation = useMutation(api.authSecurity.generateMyRecoveryKey);
   const [generatedRecoveryKey, setGeneratedRecoveryKey] = useState<string | null>(null);
   const [isGeneratingKey, setIsGeneratingKey] = useState(false);
+  const [legalDoc, setLegalDoc] = useState<LegalDocType>(null);
 
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [selectedCurrency, setSelectedCurrency] = useState(currentCurrency);
@@ -356,6 +358,29 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </span>
           </NeoButton>
         </div>
+
+        <div className="flex flex-wrap items-center gap-4 pt-1 text-xs font-bold text-neutral-600">
+          <button
+            type="button"
+            onClick={() => setLegalDoc('privacy')}
+            className="font-black text-[#121212] hover:text-[#0066FF] underline cursor-pointer"
+          >
+            Privacy Policy
+          </button>
+          <button
+            type="button"
+            onClick={() => setLegalDoc('terms')}
+            className="font-black text-[#121212] hover:text-[#0066FF] underline cursor-pointer"
+          >
+            Terms of Service
+          </button>
+          <a
+            href="mailto:supportteampanampaaru@gmail.com"
+            className="font-black text-[#121212] hover:text-[#0066FF] underline"
+          >
+            Contact Support
+          </a>
+        </div>
       </div>
 
       {/* Edit Profile Modal */}
@@ -425,6 +450,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           onClose={() => setGeneratedRecoveryKey(null)}
         />
       )}
+
+      <LegalModals activeDoc={legalDoc} onClose={() => setLegalDoc(null)} />
 
     </div>
   );

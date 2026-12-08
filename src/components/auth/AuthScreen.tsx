@@ -7,6 +7,7 @@ import { NeoButton } from '../ui/NeoButton';
 import { NeoInput } from '../ui/NeoInput';
 import { TurnstileWidget } from './TurnstileWidget';
 import { RecoveryKeyModal } from './RecoveryKeyModal';
+import { LegalModals, LegalDocType } from '../legal/LegalModals';
 import { checkPasswordStrength, getConvexSiteUrl } from '../../utils/passwordValidation';
 import {
   Shield,
@@ -20,12 +21,45 @@ import {
   AlertTriangle,
   KeyRound,
   ArrowLeft,
+  FileSpreadsheet,
+  TrendingUp,
+  Wallet,
+  Smartphone,
+  ShieldCheck,
+  HelpCircle,
 } from 'lucide-react';
 import { formatUserError } from '../../utils/errorUtils';
 
 interface AuthScreenProps {}
 
 type AuthFlowMode = 'signIn' | 'signUp' | 'reset';
+
+const FAQ_ITEMS = [
+  {
+    q: 'Do you ever ask for my Zerodha, Groww, or bank password?',
+    a: 'Never. We only use Google Sign-In or your Panam Dekho email login to identify your account. PDF and Excel statements are parsed locally in your browser—we never see your demat, broker, or bank credentials.',
+  },
+  {
+    q: 'What if I sign up with email and forget my password?',
+    a: 'Right after email sign-up, you receive a downloadable Backup Recovery Key (PAANAM-XXXX-...). Keep it safe—you can use it anytime under "Forgot password?" to reset your password, and a fresh key is rotated automatically.',
+  },
+  {
+    q: 'How does the 4 & 6-digit PIN lock work?',
+    a: 'In Settings, you can enable either a 4-digit or 6-digit security PIN and choose when it locks (immediately on tab switch, 1 min, 5 mins, or 15 mins). After 5 wrong attempts, it locks out automatically.',
+  },
+  {
+    q: 'Can I switch between Google Sign-In and Email?',
+    a: 'If you sign in with Google using the same verified email as an existing account, Panam Dekho links it safely so your portfolio stays in one place.',
+  },
+  {
+    q: 'Where do live stock prices and mutual fund NAVs come from?',
+    a: 'Mutual fund NAVs are fetched daily from official AMFI India feeds, and stock/ETF/index quotes are synced from public market feeds (NSE/BSE & global tickers) without sharing your personal identity.',
+  },
+  {
+    q: 'Can I undo an imported statement if something looks wrong?',
+    a: 'Yes. Every statement import creates a tracked batch, so you can review every row before saving and roll back an entire import batch in one click.',
+  },
+];
 
 export const AuthScreen: React.FC<AuthScreenProps> = () => {
   const { signIn } = useAuthActions();
@@ -44,6 +78,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
   const [successMsg, setSuccessMsg] = useState('');
   const [loading, setLoading] = useState(false);
   const [rotatedRecoveryKey, setRotatedRecoveryKey] = useState<string | null>(null);
+  const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
+  const [legalDoc, setLegalDoc] = useState<LegalDocType>(null);
 
   const hasTurnstileConfigured = Boolean((import.meta.env.VITE_TURNSTILE_SITE_KEY as string | undefined)?.trim());
   const passwordStrength = checkPasswordStrength(password, email);
@@ -183,46 +219,74 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
       <div className="absolute inset-0 neo-pattern-dots opacity-40 pointer-events-none" />
 
       {/* Top Banner */}
-      <div className="w-full bg-[#121212] text-white py-2 px-4 border-2 border-[#121212] shadow-neo-sm overflow-hidden flex items-center justify-between z-10">
+      <header className="w-full max-w-6xl mx-auto bg-[#121212] text-white py-2.5 px-4 border-2 border-[#121212] shadow-neo-sm flex items-center justify-between gap-4 z-10">
         <div className="flex items-center gap-2 text-[10px] sm:text-xs font-mono font-bold tracking-wider sm:tracking-widest text-[#FFE600] uppercase min-w-0">
           <Zap size={14} className="fill-[#FFE600] shrink-0" />
           <span className="truncate">PanamDekho · SEE YOUR MONEY · CONTROL YOUR SPENDING</span>
         </div>
-        <span className="hidden sm:inline-block text-[11px] font-mono text-neutral-400 uppercase">
-          PRIVATE & ENCRYPTED
-        </span>
-      </div>
+        <nav className="hidden md:flex items-center gap-5 text-[11px] font-mono uppercase tracking-wider text-neutral-300 shrink-0">
+          <a href="#features" className="hover:text-[#FFE600] transition-colors">Features</a>
+          <a href="#pin-security" className="hover:text-[#05DF72] transition-colors">4 &amp; 6-Digit PIN</a>
+          <a href="#brokers" className="hover:text-[#00F0FF] transition-colors">Brokers</a>
+          <a href="#faq" className="hover:text-[#FFE600] transition-colors">FAQ</a>
+          <span className="text-[#05DF72] font-black">PRIVATE &amp; ENCRYPTED</span>
+        </nav>
+      </header>
 
       {/* Center Auth Container */}
-      <div className="my-auto py-8 flex flex-col lg:flex-row items-center justify-center gap-10 max-w-6xl mx-auto w-full z-10">
+      <div className="py-8 sm:py-12 flex flex-col lg:flex-row items-start lg:items-center justify-center gap-10 max-w-6xl mx-auto w-full z-10">
 
         {/* Left Hero Pitch */}
-        <div className="flex flex-col gap-5 sm:gap-6 w-full max-w-lg min-w-0">
+        <div className="flex flex-col gap-5 sm:gap-6 w-full lg:flex-1 min-w-0">
           <BrandLogo size="lg" />
 
-          <h1 className="text-2xl min-[380px]:text-3xl sm:text-5xl font-black uppercase tracking-tight text-[#121212] leading-[1.1]">
-            SEE YOUR <span className="bg-[#FFE600] px-2 border-2 border-[#121212] shadow-neo-sm">MONEY.</span><br />
-            CONTROL YOUR <span className="bg-[#05DF72] px-2 border-2 border-[#121212] shadow-neo-sm">SPENDING.</span>
+          <h1 className="text-3xl min-[380px]:text-4xl sm:text-5xl font-black uppercase tracking-tight text-[#121212] leading-[1.06]">
+            SEE YOUR <span className="bg-[#FFE600] px-2 border-2 border-[#121212] shadow-neo-sm inline-block">MONEY.</span><br />
+            CONTROL YOUR <span className="bg-[#05DF72] px-2 border-2 border-[#121212] shadow-neo-sm inline-block mt-1">SPENDING.</span>
           </h1>
 
-          <p className="text-sm sm:text-base font-semibold text-neutral-800 leading-relaxed">
-            High-speed personal finance & portfolio tracker built for clarity, 6-digit PIN security lock, and deterministic calendar-aware recurring budgets.
+          <p className="text-sm sm:text-base font-semibold text-neutral-800 leading-relaxed max-w-xl">
+            All-in-one Indian personal finance &amp; wealth engine — track stocks, mutual funds, wallets, and recurring budgets behind a tactile <strong className="font-black underline decoration-2 decoration-[#FF4D8D]">4 &amp; 6-digit PIN security lock</strong>.
           </p>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-            <div className="p-3 bg-white border-2 border-[#121212] shadow-neo-sm flex items-start gap-2.5">
-              <CheckCircle2 size={18} className="text-[#05DF72] shrink-0 mt-0.5" strokeWidth={3} />
-              <div className="text-xs font-bold">
-                <span className="text-[#121212] font-black uppercase block">Private & Isolated</span>
-                Your data is strictly scoped and encrypted for your eyes only.
+          <div id="features" className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div id="pin-security" className="p-3.5 bg-white border-2 border-[#121212] shadow-neo-sm flex items-start gap-3">
+              <div className="w-8 h-8 bg-[#FF4D8D] text-white border-2 border-[#121212] flex items-center justify-center shrink-0">
+                <Lock size={16} strokeWidth={2.5} />
+              </div>
+              <div className="text-xs font-bold leading-snug">
+                <span className="text-[#121212] font-black uppercase block mb-0.5">4 &amp; 6-Digit PIN Lock</span>
+                Choose 4 or 6 digits with instant tab-switch lock &amp; 5-attempt lockout.
               </div>
             </div>
 
-            <div className="p-3 bg-white border-2 border-[#121212] shadow-neo-sm flex items-start gap-2.5">
-              <Lock size={18} className="text-[#FF4D8D] shrink-0 mt-0.5" strokeWidth={3} />
-              <div className="text-xs font-bold">
-                <span className="text-[#121212] font-black uppercase block">6-PIN Lock</span>
-                Tactile security lock for mobile & desktop.
+            <div className="p-3.5 bg-white border-2 border-[#121212] shadow-neo-sm flex items-start gap-3">
+              <div className="w-8 h-8 bg-[#05DF72] text-[#121212] border-2 border-[#121212] flex items-center justify-center shrink-0">
+                <FileSpreadsheet size={16} strokeWidth={2.5} />
+              </div>
+              <div className="text-xs font-bold leading-snug">
+                <span className="text-[#121212] font-black uppercase block mb-0.5">1-Click Statement Import</span>
+                Parse CAMS, KFintech, Zerodha &amp; Groww PDFs/Excel with batch undo.
+              </div>
+            </div>
+
+            <div className="p-3.5 bg-white border-2 border-[#121212] shadow-neo-sm flex items-start gap-3">
+              <div className="w-8 h-8 bg-[#00F0FF] text-[#121212] border-2 border-[#121212] flex items-center justify-center shrink-0">
+                <TrendingUp size={16} strokeWidth={2.5} />
+              </div>
+              <div className="text-xs font-bold leading-snug">
+                <span className="text-[#121212] font-black uppercase block mb-0.5">Live NSE/BSE &amp; AMFI NAV</span>
+                Automatic market-hours equity quotes and daily mutual fund NAVs.
+              </div>
+            </div>
+
+            <div className="p-3.5 bg-white border-2 border-[#121212] shadow-neo-sm flex items-start gap-3">
+              <div className="w-8 h-8 bg-[#FFE600] text-[#121212] border-2 border-[#121212] flex items-center justify-center shrink-0">
+                <Wallet size={16} strokeWidth={2.5} />
+              </div>
+              <div className="text-xs font-bold leading-snug">
+                <span className="text-[#121212] font-black uppercase block mb-0.5">Smart Wallets &amp; Budgets</span>
+                Multi-account tracking with reloadable calendar-aware budget pools.
               </div>
             </div>
           </div>
@@ -270,7 +334,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
 
           {/* Short Privacy Note */}
           <p className="text-[11px] font-bold text-neutral-600 text-center mt-2.5 leading-snug">
-            We only use your Google account to sign you in. We never see your demat or broker login.
+            We only use your Google account to sign you in. We never see your demat or broker login.{' '}
+            <button
+              type="button"
+              onClick={() => setLegalDoc('privacy')}
+              className="underline font-black text-[#121212] hover:text-[#0066FF] cursor-pointer"
+            >
+              Privacy Policy
+            </button>
           </p>
 
           {/* Continue without Google Toggle */}
@@ -444,20 +515,145 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
         </div>
       </div>
 
+      {/* Engaging Product & Security Strip (finboom-style clarity, Neo-Brutalist craft) */}
+      <section id="brokers" className="max-w-6xl mx-auto w-full flex flex-col gap-5 pb-6 z-10">
+        {/* Supported Brokers & Formats */}
+        <div className="bg-white border-2 border-[#121212] shadow-neo-sm px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <span className="text-[11px] font-black uppercase tracking-wider text-[#121212]">
+            Works With Statements From
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {['Zerodha', 'Groww', 'CAMS', 'KFintech', 'Angel One', 'Upstox', 'ICICI Direct', 'HDFC Sec'].map((broker) => (
+              <span
+                key={broker}
+                className="px-2.5 py-0.5 bg-[#FFFDF5] border border-[#121212] text-[11px] font-mono font-bold text-[#121212]"
+              >
+                {broker}
+              </span>
+            ))}
+          </div>
+        </div>
+
+        {/* 3-Column Capability Band */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="bg-white border-2 border-[#121212] shadow-neo-sm p-4 flex items-start gap-3">
+            <div className="w-9 h-9 bg-[#FFE600] border-2 border-[#121212] flex items-center justify-center shrink-0">
+              <CheckCircle2 size={18} strokeWidth={2.5} />
+            </div>
+            <div>
+              <h2 className="text-xs font-black uppercase text-[#121212]">Zero Broker Passwords</h2>
+              <p className="text-xs font-semibold text-neutral-700 mt-1 leading-snug">
+                Import PDF or Excel statements locally in your browser—we never ask for demat or bank logins.
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-white border-2 border-[#121212] shadow-neo-sm p-4 flex items-start gap-3">
+            <div className="w-9 h-9 bg-[#05DF72] border-2 border-[#121212] flex items-center justify-center shrink-0">
+              <Smartphone size={18} strokeWidth={2.5} />
+            </div>
+            <div>
+              <h2 className="text-xs font-black uppercase text-[#121212]">4 &amp; 6-Digit PIN Anywhere</h2>
+              <p className="text-xs font-semibold text-neutral-700 mt-1 leading-snug">
+                Switch between 4-digit speed or 6-digit security anytime in Settings, with auto-lock on idle or background.
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-white border-2 border-[#121212] shadow-neo-sm p-4 flex items-start gap-3">
+            <div className="w-9 h-9 bg-[#00F0FF] border-2 border-[#121212] flex items-center justify-center shrink-0">
+              <ShieldCheck size={18} strokeWidth={2.5} />
+            </div>
+            <div>
+              <h2 className="text-xs font-black uppercase text-[#121212]">Recovery Key + Bot Guard</h2>
+              <p className="text-xs font-semibold text-neutral-700 mt-1 leading-snug">
+                Downloadable backup recovery key for email accounts, protected by Cloudflare Turnstile &amp; IP rate limits.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* FAQ Section */}
+      <section id="faq" className="max-w-6xl mx-auto w-full flex flex-col gap-3 pb-8 z-10">
+        <div className="flex items-center gap-2">
+          <div className="w-7 h-7 bg-[#FFE600] border-2 border-[#121212] flex items-center justify-center">
+            <HelpCircle size={15} strokeWidth={2.5} />
+          </div>
+          <h2 className="text-sm sm:text-base font-black uppercase tracking-wider text-[#121212]">
+            Frequently Asked Questions
+          </h2>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {FAQ_ITEMS.map((item, idx) => {
+            const isOpen = openFaqIdx === idx;
+            return (
+              <div key={item.q} className="bg-white border-2 border-[#121212] shadow-neo-sm">
+                <button
+                  type="button"
+                  onClick={() => setOpenFaqIdx(isOpen ? null : idx)}
+                  aria-expanded={isOpen}
+                  className="w-full px-4 py-3 text-left flex items-center justify-between gap-3 font-black text-xs sm:text-sm text-[#121212] hover:bg-[#FFFDF5] cursor-pointer"
+                >
+                  <span>{item.q}</span>
+                  {isOpen ? <ChevronUp size={16} className="shrink-0" /> : <ChevronDown size={16} className="shrink-0" />}
+                </button>
+                {isOpen && (
+                  <div className="px-4 pb-3.5 pt-1 border-t border-neutral-200 text-xs font-semibold text-neutral-700 leading-relaxed">
+                    {item.a}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Footer */}
-      <div className="flex flex-col sm:flex-row items-center justify-center gap-3 text-center text-xs font-bold text-neutral-500 py-3 z-10">
-        <span>PAANAM DEKHO © {new Date().getFullYear()} · Engineered for speed, clarity, and control</span>
-        <a href="https://sellwithboost.com" target="_blank" rel="noopener noreferrer">
-          <img
-            src="https://sellwithboost.com/badge/listing.svg"
-            alt="Listed on Sell With boost"
-            style={{ height: '40px', width: 'auto' }}
-            onError={(e) => {
-              (e.currentTarget as HTMLImageElement).style.display = 'none';
-            }}
-          />
-        </a>
-      </div>
+      <footer className="max-w-6xl mx-auto w-full border-t-2 border-[#121212] pt-4 pb-3 flex flex-col sm:flex-row items-center justify-between gap-3 text-center text-xs font-bold text-neutral-600 z-10">
+        <span>PAANAM DEKHO © {new Date().getFullYear()} · Personal Finance &amp; Portfolio Tracker</span>
+        <div className="flex flex-wrap items-center justify-center gap-4">
+          <button
+            type="button"
+            onClick={() => setLegalDoc('privacy')}
+            className="font-black text-[#121212] hover:text-[#0066FF] underline cursor-pointer"
+          >
+            Privacy Policy
+          </button>
+          <button
+            type="button"
+            onClick={() => setLegalDoc('terms')}
+            className="font-black text-[#121212] hover:text-[#0066FF] underline cursor-pointer"
+          >
+            Terms of Service
+          </button>
+          <a
+            href="#faq"
+            className="font-black text-[#121212] hover:text-[#0066FF] underline"
+          >
+            FAQ
+          </a>
+          <a
+            href="mailto:supportteampanampaaru@gmail.com"
+            className="font-black text-[#121212] hover:text-[#0066FF] underline"
+          >
+            Support
+          </a>
+          <a href="https://sellwithboost.com" target="_blank" rel="noopener noreferrer">
+            <img
+              src="https://sellwithboost.com/badge/listing.svg"
+              alt="Listed on Sell With boost"
+              style={{ height: '36px', width: 'auto' }}
+              onError={(e) => {
+                (e.currentTarget as HTMLImageElement).style.display = 'none';
+              }}
+            />
+          </a>
+        </div>
+      </footer>
+
+      <LegalModals activeDoc={legalDoc} onClose={() => setLegalDoc(null)} />
 
       {rotatedRecoveryKey && (
         <RecoveryKeyModal
