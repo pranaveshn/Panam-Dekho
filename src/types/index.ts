@@ -107,6 +107,7 @@ export interface Investment {
   units?: number;
   buyPrice?: number;
   currentPrice?: number;
+  prevClose?: number;
   schemeCode?: number;
   isin?: string;
   ticker?: string;
@@ -122,6 +123,8 @@ export interface Investment {
   returnsAmount?: number;
   returnsPercent?: number;
   isPositive?: boolean;
+  dayChangeAmount?: number;
+  dayChangePercent?: number;
 }
 
 export interface ImportBatch {

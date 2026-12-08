@@ -382,6 +382,30 @@ export const list = query({
               : Math.round((inv.investedAmount / inv.units) * 100) / 100
             : undefined;
 
+      const NON_MARKET_TYPES = new Set(["fd_rd", "ppf_epf", "real_estate"]);
+      let dayChangeAmount: number | undefined;
+      let dayChangePercent: number | undefined;
+      if (
+        !NON_MARKET_TYPES.has(inv.assetType) &&
+        !inv.manualPrice &&
+        derivedCurrentPrice &&
+        derivedCurrentPrice > 0 &&
+        inv.prevClose &&
+        inv.prevClose > 0 &&
+        Number.isFinite(derivedCurrentPrice) &&
+        Number.isFinite(inv.prevClose)
+      ) {
+        const ratio = derivedCurrentPrice / inv.prevClose;
+        if (ratio >= 0.2 && ratio <= 5.0) {
+          dayChangePercent = Number((((derivedCurrentPrice - inv.prevClose) / inv.prevClose) * 100).toFixed(2));
+          if (inv.units && inv.units > 0) {
+            dayChangeAmount = Math.round((derivedCurrentPrice - inv.prevClose) * inv.units * 100) / 100;
+          } else if (inv.currentValue > 0) {
+            dayChangeAmount = Math.round(inv.currentValue * (1 - inv.prevClose / derivedCurrentPrice) * 100) / 100;
+          }
+        }
+      }
+
       return {
         ...inv,
         currentPrice: derivedCurrentPrice,
@@ -389,6 +413,8 @@ export const list = query({
         returnsAmount,
         returnsPercent,
         isPositive: returnsAmount >= 0,
+        dayChangeAmount,
+        dayChangePercent,
       };
     });
   },
@@ -1040,6 +1066,13 @@ export const update = mutation({
       ? Boolean(resolvedPrice && resolvedPrice > 0)
       : existing.manualPrice;
 
+    const identityChanged =
+      args.name.trim() !== existing.name ||
+      args.assetType !== existing.assetType ||
+      autoIsin !== existing.isin ||
+      autoSchemeCode !== existing.schemeCode ||
+      (args.ticker ?? existing.ticker) !== existing.ticker;
+
     await ctx.db.patch(args.id, {
       name: args.name.trim(),
       assetType: args.assetType,
@@ -1048,6 +1081,7 @@ export const update = mutation({
       units: args.units,
       buyPrice: args.buyPrice,
       currentPrice: resolvedPrice,
+      ...(priceOrValueEdited || identityChanged ? { prevClose: undefined } : {}),
       schemeCode: autoSchemeCode,
       isin: autoIsin,
       ticker: args.ticker ?? existing.ticker,
@@ -3408,6 +3442,7 @@ export const internalBatchUpdatePrices = internalMutation({
         id: v.id("investments"),
         currentValue: v.number(),
         currentPrice: v.optional(v.number()),
+        prevClose: v.optional(v.number()),
         units: v.optional(v.number()),
         schemeCode: v.optional(v.number()),
         isin: v.optional(v.string()),
@@ -3425,6 +3460,7 @@ export const internalBatchUpdatePrices = internalMutation({
         const patchData: any = {
           currentValue: Math.max(0, u.currentValue),
           currentPrice: u.currentPrice ?? inv.currentPrice,
+          prevClose: u.prevClose ?? inv.prevClose,
           units: u.units ?? inv.units,
           schemeCode: u.schemeCode ?? inv.schemeCode,
           isin: u.isin ?? inv.isin,
@@ -3528,12 +3564,17 @@ export const internalUpsertMfNavCache = internalMutation({
         .withIndex("by_isin", (q) => q.eq("isin", args.isin!))
         .first();
       if (existingByIsin) {
+        const resolvedPrevNav =
+          args.prevNav ??
+          (args.navDate && existingByIsin.navDate !== args.navDate && existingByIsin.nav > 0
+            ? existingByIsin.nav
+            : existingByIsin.prevNav);
         await ctx.db.patch(existingByIsin._id, {
           schemeCode: args.schemeCode > 0 ? args.schemeCode : existingByIsin.schemeCode,
           schemeName: args.schemeName,
           nav: args.nav,
           navDate: args.navDate,
-          prevNav: args.prevNav,
+          prevNav: resolvedPrevNav,
           searchKey: args.searchKey || existingByIsin.searchKey,
           lastFetchedAt: now,
         });
@@ -3548,12 +3589,17 @@ export const internalUpsertMfNavCache = internalMutation({
         .withIndex("by_scheme_code", (q) => q.eq("schemeCode", args.schemeCode))
         .first();
       if (existing) {
+        const resolvedPrevNav =
+          args.prevNav ??
+          (args.navDate && existing.navDate !== args.navDate && existing.nav > 0
+            ? existing.nav
+            : existing.prevNav);
         await ctx.db.patch(existing._id, {
           isin: args.isin || existing.isin,
           schemeName: args.schemeName,
           nav: args.nav,
           navDate: args.navDate,
-          prevNav: args.prevNav,
+          prevNav: resolvedPrevNav,
           searchKey: args.searchKey || existing.searchKey,
           lastFetchedAt: now,
         });
@@ -3568,13 +3614,18 @@ export const internalUpsertMfNavCache = internalMutation({
         .withIndex("by_search_key", (q) => q.eq("searchKey", args.searchKey))
         .first();
       if (existingByKey) {
+        const resolvedPrevNav =
+          args.prevNav ??
+          (args.navDate && existingByKey.navDate !== args.navDate && existingByKey.nav > 0
+            ? existingByKey.nav
+            : existingByKey.prevNav);
         await ctx.db.patch(existingByKey._id, {
           isin: args.isin || existingByKey.isin,
           schemeCode: args.schemeCode > 0 ? args.schemeCode : existingByKey.schemeCode,
           schemeName: args.schemeName,
           nav: args.nav,
           navDate: args.navDate,
-          prevNav: args.prevNav,
+          prevNav: resolvedPrevNav,
           lastFetchedAt: now,
         });
         return existingByKey._id;
@@ -4139,6 +4190,25 @@ export function getMfCacheTtlMs(): number {
  *   date is expected), the record is STALE and re-queries AMFI/MFAPI directly!
  * - If forced (args.force = true), re-verifies immediately.
  */
+async function fetchMfPrevNav(schemeCode: number, currentNavDate?: string): Promise<number | undefined> {
+  if (!schemeCode || schemeCode <= 0) return undefined;
+  try {
+    const res = await fetch(`https://api.mfapi.in/mf/${schemeCode}`, {
+      headers: AMFI_CLEAN_HEADERS,
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!res.ok) return undefined;
+    const json: any = await res.json();
+    const data: any[] = Array.isArray(json?.data) ? json.data : [];
+    if (data.length < 2) return undefined;
+    const prevEntry = currentNavDate && data[0]?.date && data[0].date !== currentNavDate ? data[0] : data[1];
+    const parsed = parseFloat(prevEntry?.nav);
+    return !isNaN(parsed) && parsed > 0 ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function getOrFetchMfNavWithCache(
   ctx: any,
   name: string,
@@ -4187,11 +4257,26 @@ async function getOrFetchMfNavWithCache(
 
   // 1. If not forcing refresh, cached is alive and compatible, and cached NAV date is already matching or newer than expected trade date:
   if (!options?.force && cached && isCachedCompatible && !isCachedDead && cached.nav > 0 && !isDateStale) {
+    let resolvedPrevNav: number | undefined = cached.prevNav;
+    if ((!resolvedPrevNav || resolvedPrevNav <= 0) && cached.schemeCode > 0) {
+      resolvedPrevNav = await fetchMfPrevNav(cached.schemeCode, cached.navDate);
+      if (resolvedPrevNav && resolvedPrevNav > 0) {
+        await ctx.runMutation(internal.investments.internalUpsertMfNavCache, {
+          isin: cached.isin || resolvedIsin,
+          schemeCode: cached.schemeCode,
+          schemeName: cached.schemeName,
+          nav: cached.nav,
+          navDate: cached.navDate,
+          prevNav: resolvedPrevNav,
+          searchKey: cached.searchKey || cleanKey,
+        });
+      }
+    }
     return {
       nav: cached.nav,
       date: cached.navDate,
       schemeName: cached.schemeName,
-      prevNav: cached.prevNav,
+      prevNav: resolvedPrevNav,
       schemeCode: cached.schemeCode,
       isin: cached.isin || resolvedIsin,
     };
@@ -4204,6 +4289,14 @@ async function getOrFetchMfNavWithCache(
   if (amfi && amfi.nav > 0) {
     const finalIsin = amfi.isin || resolvedIsin;
     const resolvedCode = amfi.schemeCode || knownCode || 0;
+    const amfiDate = amfi.date || expectedDate;
+    let resolvedPrevNav = amfi.prevNav;
+    if ((!resolvedPrevNav || resolvedPrevNav <= 0) && cached?.nav && cached.nav > 0 && cached.navDate && cached.navDate !== amfiDate) {
+      resolvedPrevNav = cached.nav;
+    }
+    if ((!resolvedPrevNav || resolvedPrevNav <= 0) && resolvedCode > 0) {
+      resolvedPrevNav = await fetchMfPrevNav(resolvedCode, amfiDate);
+    }
     if (resolvedCode > 0 || finalIsin || cleanKey) {
       // Immediately correct / update the cache DB with 100% authentic AMFI data
       await ctx.runMutation(internal.investments.internalUpsertMfNavCache, {
@@ -4211,12 +4304,12 @@ async function getOrFetchMfNavWithCache(
         schemeCode: resolvedCode || 0,
         schemeName: amfi.schemeName || name,
         nav: amfi.nav,
-        navDate: amfi.date || expectedDate,
-        prevNav: amfi.prevNav,
+        navDate: amfiDate,
+        prevNav: resolvedPrevNav,
         searchKey: cleanKey,
       });
     }
-    return { ...amfi, isin: finalIsin };
+    return { ...amfi, prevNav: resolvedPrevNav, isin: finalIsin };
   }
 
   // 4. Fallback: If AMFI network timed out or failed temporarily, return cached record ONLY if not dead
@@ -5161,6 +5254,7 @@ async function runSyncLiveMarketPrices(
     // 3. Process remaining tasks in chunks with randomized jitter to simulate natural browser behaviour
     const taskResults = new Map<string, {
       livePrice: number | null;
+      prevClose?: number;
       resolvedSchemeCode?: number;
       resolvedIsin?: string;
       resolvedTicker?: string;
@@ -5180,6 +5274,7 @@ async function runSyncLiveMarketPrices(
         taskChunk.map(async (task) => {
           try {
             let livePrice: number | null = null;
+            let prevClose: number | undefined;
             let resolvedSchemeCode = task.schemeCode;
             let resolvedIsin = task.isin;
             let resolvedTicker = task.ticker;
@@ -5192,6 +5287,7 @@ async function runSyncLiveMarketPrices(
               });
               if (mf && mf.nav > 0) {
                 livePrice = mf.nav;
+                prevClose = mf.prevNav;
                 if (mf.schemeCode && !resolvedSchemeCode) resolvedSchemeCode = mf.schemeCode;
                 if (mf.isin && !resolvedIsin) resolvedIsin = mf.isin;
               } else {
@@ -5205,6 +5301,7 @@ async function runSyncLiveMarketPrices(
                 });
                 if (stk && stk.price > 0) {
                   livePrice = stk.price;
+                  prevClose = stk.prevClose;
                   if (stk.symbol) resolvedTicker = stk.symbol;
                   if (stk.isin && !resolvedIsin) resolvedIsin = stk.isin;
                 }
@@ -5216,6 +5313,7 @@ async function runSyncLiveMarketPrices(
               });
               if (cry && cry.price > 0) {
                 livePrice = cry.price;
+                prevClose = cry.prevClose;
                 if (cry.symbol && !resolvedTicker) resolvedTicker = cry.symbol;
               }
             } else if (task.assetType === "gold") {
@@ -5229,6 +5327,7 @@ async function runSyncLiveMarketPrices(
               });
               if (gRes && gRes.price > 0) {
                 livePrice = gRes.price;
+                prevClose = gRes.prevClose;
                 if (gRes.symbol && !gRes.symbol.endsWith("_INR_G") && !gRes.schemeCode) resolvedTicker = gRes.symbol;
                 if (gRes.schemeCode && !resolvedSchemeCode) resolvedSchemeCode = gRes.schemeCode;
                 if (gRes.isin && !resolvedIsin) resolvedIsin = gRes.isin;
@@ -5242,6 +5341,7 @@ async function runSyncLiveMarketPrices(
               });
               if (stk && stk.price > 0) {
                 livePrice = stk.price;
+                prevClose = stk.prevClose;
                 if (stk.symbol) resolvedTicker = stk.symbol;
                 if (stk.isin && !resolvedIsin) resolvedIsin = stk.isin;
               } else {
@@ -5254,6 +5354,7 @@ async function runSyncLiveMarketPrices(
                 });
                 if (mf && mf.nav > 0) {
                   livePrice = mf.nav;
+                  prevClose = mf.prevNav;
                   if (mf.schemeCode && !resolvedSchemeCode) resolvedSchemeCode = mf.schemeCode;
                   if (mf.isin && !resolvedIsin) resolvedIsin = mf.isin;
                 }
@@ -5262,6 +5363,7 @@ async function runSyncLiveMarketPrices(
 
             taskResults.set(task.key, {
               livePrice,
+              prevClose: typeof prevClose === "number" && Number.isFinite(prevClose) && prevClose > 0 ? prevClose : undefined,
               resolvedSchemeCode,
               resolvedIsin,
               resolvedTicker,
@@ -5278,6 +5380,7 @@ async function runSyncLiveMarketPrices(
       id: any;
       currentValue: number;
       currentPrice?: number;
+      prevClose?: number;
       units?: number;
       schemeCode?: number;
       isin?: string;
@@ -5417,6 +5520,10 @@ async function runSyncLiveMarketPrices(
 
       const valDiff = Math.abs(updatedVal - inv.currentValue);
       const priceDiff = Math.abs(livePrice - (inv.currentPrice || 0));
+      const prevCloseDiff =
+        res.prevClose !== undefined &&
+        res.prevClose > 0 &&
+        Math.abs(res.prevClose - (inv.prevClose || 0)) > 0.0001;
       const unitsDiff = newUnits !== inv.units;
       const manualCleared = clearManualFlag && inv.manualPrice;
 
@@ -5425,11 +5532,12 @@ async function runSyncLiveMarketPrices(
         (finalIsin !== undefined && finalIsin !== inv.isin) ||
         (finalTicker !== undefined && finalTicker !== inv.ticker);
 
-      if (valDiff > 0.01 || priceDiff > 0.0001 || unitsDiff || identifierChanged || manualCleared) {
+      if (valDiff > 0.01 || priceDiff > 0.0001 || prevCloseDiff || unitsDiff || identifierChanged || manualCleared) {
         updates.push({
           id: inv._id,
           currentValue: updatedVal,
           currentPrice: livePrice,
+          prevClose: res.prevClose,
           units: newUnits,
           schemeCode: finalSchemeCode,
           isin: finalIsin,
@@ -5462,7 +5570,7 @@ export const internalSyncLiveMarketPrices = internalAction({
 /**
  * Fetches live 24K Gold or Silver spot price in INR per gram via Yahoo Finance (GC=F / SI=F + USDINR=X).
  */
-async function fetchSpotPreciousMetalInrPerGram(name: string): Promise<{ price: number; symbol: string; date: string } | null> {
+async function fetchSpotPreciousMetalInrPerGram(name: string): Promise<{ price: number; prevClose?: number; symbol: string; date: string } | null> {
   const isSilver = /\bsilver\b/i.test(name);
   const futuresSym = isSilver ? "SI=F" : "GC=F";
   const is22K = !isSilver && /\b22\s*k\b/i.test(name);
@@ -5483,15 +5591,27 @@ async function fetchSpotPreciousMetalInrPerGram(name: string): Promise<{ price: 
     const metalJson: any = await metalRes.json();
     const fxJson: any = await fxRes.json();
 
-    const usdPerOz = metalJson?.chart?.result?.[0]?.meta?.regularMarketPrice;
-    const usdInr = fxJson?.chart?.result?.[0]?.meta?.regularMarketPrice;
+    const metalMeta = metalJson?.chart?.result?.[0]?.meta;
+    const fxMeta = fxJson?.chart?.result?.[0]?.meta;
+    const usdPerOz = metalMeta?.regularMarketPrice;
+    const usdInr = fxMeta?.regularMarketPrice;
     if (!usdPerOz || usdPerOz <= 0 || !usdInr || usdInr <= 0) return null;
 
     let inrPerGram = (usdPerOz * usdInr) / 31.1034768;
     if (is22K) inrPerGram = inrPerGram * (22 / 24);
 
+    const prevUsdPerOz = metalMeta?.chartPreviousClose ?? metalMeta?.previousClose;
+    const prevUsdInr = fxMeta?.chartPreviousClose ?? fxMeta?.previousClose ?? usdInr;
+    let prevClose: number | undefined;
+    if (typeof prevUsdPerOz === "number" && prevUsdPerOz > 0 && typeof prevUsdInr === "number" && prevUsdInr > 0) {
+      let prevInrPerGram = (prevUsdPerOz * prevUsdInr) / 31.1034768;
+      if (is22K) prevInrPerGram = prevInrPerGram * (22 / 24);
+      prevClose = Math.round(prevInrPerGram * 100) / 100;
+    }
+
     return {
       price: Math.round(inrPerGram * 100) / 100,
+      prevClose,
       symbol: isSilver ? "SILVER_SPOT_INR_G" : "GOLD_SPOT_INR_G",
       date: new Date().toISOString().slice(0, 10),
     };
@@ -5561,10 +5681,45 @@ async function resolveGoldAssetPrice(
     }
   }
 
-  // 3. Digital Gold / Physical Gold / Unlisted SGB -> Live Spot INR/gram
+  // 3. Digital Gold / Physical Gold / Unlisted SGB -> Live Spot INR/gram (with 35s cache)
   const isSgbOrPhysical = isDigitalOrPhysical || /\b(sgb|sovereign\s*gold)\b/i.test(name);
   if (isSgbOrPhysical) {
-    return await fetchSpotPreciousMetalInrPerGram(name);
+    const isSilver = /\bsilver\b/i.test(name);
+    const is22K = !isSilver && /\b22\s*k\b/i.test(name);
+    const spotKey = isSilver ? "__spot_silver__" : is22K ? "__spot_gold_22k__" : "__spot_gold_24k__";
+    const spotSymbol = isSilver ? "SILVER_SPOT_INR_G" : "GOLD_SPOT_INR_G";
+    const now = Date.now();
+    const cachedSpot: any = await ctx.runQuery(internal.investments.internalGetCachedStockPrice, {
+      symbol: spotSymbol,
+      searchKey: spotKey,
+    });
+    if (!force && cachedSpot && cachedSpot.price > 0 && now - cachedSpot.lastFetchedAt < 35 * 1000) {
+      return {
+        price: cachedSpot.price,
+        prevClose: cachedSpot.prevClose,
+        symbol: cachedSpot.symbol || spotSymbol,
+        date: new Date(cachedSpot.lastFetchedAt).toISOString().slice(0, 10),
+      };
+    }
+    const spot = await fetchSpotPreciousMetalInrPerGram(name);
+    if (spot && spot.price > 0) {
+      await ctx.runMutation(internal.investments.internalUpsertStockPriceCache, {
+        symbol: spot.symbol,
+        name: spotSymbol,
+        price: spot.price,
+        prevClose: spot.prevClose,
+        searchKey: spotKey,
+      });
+      return spot;
+    }
+    if (cachedSpot && cachedSpot.price > 0) {
+      return {
+        price: cachedSpot.price,
+        prevClose: cachedSpot.prevClose,
+        symbol: cachedSpot.symbol || spotSymbol,
+        date: new Date(cachedSpot.lastFetchedAt).toISOString().slice(0, 10),
+      };
+    }
   }
 
   return null;

@@ -99,6 +99,7 @@ export default defineSchema({
     units: v.optional(v.number()), // Quantity / units / shares / grams
     buyPrice: v.optional(v.number()), // Purchase price per unit
     currentPrice: v.optional(v.number()), // Current market price per unit
+    prevClose: v.optional(v.number()), // Previous trading session close / prior NAV per unit for 1D change
     schemeCode: v.optional(v.number()), // Official AMFI Scheme Code (100% unique primary identifier for mutual funds)
     isin: v.optional(v.string()), // Official 12-char ISIN (e.g. "INE002A01018" - primary database mapping key for NSE/BSE stocks & mutual funds)
     ticker: v.optional(v.string()), // Live market ticker with exchange suffix (e.g. "RELIANCE.NS" or "TCS.BO")

@@ -104,18 +104,31 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
   const totalReturns = portfolioSummary?.totalReturnsAmount ?? 0;
   const totalHoldings = portfolioSummary?.totalHoldingsCount ?? investments.length;
 
-  const topPerformer = useMemo(() => {
-    let best: { name: string; gainAmt: number; gainPct: number } | null = null;
+  const topPerformerOfDay = useMemo(() => {
+    const NON_MARKET_TYPES = new Set(['fd_rd', 'ppf_epf', 'real_estate']);
+    let best: { name: string; assetType: AssetType; dayChangeAmt: number; dayChangePct: number } | null = null;
     for (const inv of investments) {
-      if (!inv.investedAmount || inv.investedAmount <= 0) continue;
-      const gainAmt = inv.currentValue - inv.investedAmount;
-      const gainPct = Number(((gainAmt / inv.investedAmount) * 100).toFixed(2));
+      if (NON_MARKET_TYPES.has(inv.assetType) || inv.manualPrice) continue;
+      if (!inv.currentValue || inv.currentValue <= 0) continue;
+      if (
+        typeof inv.dayChangePercent !== 'number' ||
+        typeof inv.dayChangeAmount !== 'number' ||
+        !Number.isFinite(inv.dayChangePercent) ||
+        !Number.isFinite(inv.dayChangeAmount)
+      ) {
+        continue;
+      }
       if (
         !best ||
-        gainPct > best.gainPct ||
-        (gainPct === best.gainPct && gainAmt > best.gainAmt)
+        inv.dayChangePercent > best.dayChangePct ||
+        (inv.dayChangePercent === best.dayChangePct && inv.dayChangeAmount > best.dayChangeAmt)
       ) {
-        best = { name: inv.name, gainAmt, gainPct };
+        best = {
+          name: inv.name,
+          assetType: inv.assetType,
+          dayChangeAmt: inv.dayChangeAmount,
+          dayChangePct: inv.dayChangePercent,
+        };
       }
     }
     return best;
@@ -536,34 +549,40 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
           <span className="text-[9px] sm:text-[10px] font-bold text-neutral-500 truncate">Unrealized growth</span>
         </div>
 
-        <div className="p-2.5 sm:p-4 bg-white border-[3px] border-[#121212] shadow-neo flex flex-col gap-1 hover:translate-x-[-1px] hover:translate-y-[-1px] hover:shadow-neo-lg transition-all min-w-0">
+        <div
+          data-testid="top-performer-kpi"
+          className="p-2.5 sm:p-4 bg-white border-[3px] border-[#121212] shadow-neo flex flex-col gap-1 hover:translate-x-[-1px] hover:translate-y-[-1px] hover:shadow-neo-lg transition-all min-w-0"
+        >
           <span className="text-[9px] sm:text-[10px] font-black uppercase text-neutral-500 flex items-center gap-1 truncate">
-            <Award size={12} className="text-[#FFE600] fill-[#FFE600] shrink-0" /> TOP PERFORMER
+            <Award size={12} className="text-[#FFE600] fill-[#FFE600] shrink-0" /> TOP PERFORMER (1D)
           </span>
-          {topPerformer ? (
+          {topPerformerOfDay ? (
             <>
               <div className="flex items-baseline gap-1 sm:gap-2 flex-wrap">
                 <span
+                  data-testid="top-performer-pct"
                   className={`text-base min-[400px]:text-lg sm:text-2xl font-mono font-black truncate ${
-                    topPerformer.gainAmt >= 0 ? 'text-[#05DF72]' : 'text-[#FF4343]'
+                    topPerformerOfDay.dayChangePct >= 0 ? 'text-[#05DF72]' : 'text-[#FF4343]'
                   }`}
                 >
-                  {topPerformer.gainPct >= 0 ? '+' : ''}{topPerformer.gainPct}%
+                  {topPerformerOfDay.dayChangePct >= 0 ? '+' : ''}{topPerformerOfDay.dayChangePct}%
                 </span>
                 <span
+                  data-testid="top-performer-amt"
                   className={`text-[9px] sm:text-[10px] font-mono font-black px-1 sm:px-1.5 py-0.5 border border-[#121212] shrink-0 ${
-                    topPerformer.gainAmt >= 0 ? 'bg-[#05DF72] text-[#121212]' : 'bg-[#FF4343] text-white'
+                    topPerformerOfDay.dayChangeAmt >= 0 ? 'bg-[#05DF72] text-[#121212]' : 'bg-[#FF4343] text-white'
                   }`}
                 >
-                  {topPerformer.gainAmt >= 0 ? '+' : ''}
-                  {isPrivacyMode ? '••••' : formatPrivateAmount(topPerformer.gainAmt, currencySymbol)}
+                  {topPerformerOfDay.dayChangeAmt >= 0 ? '+' : ''}
+                  {isPrivacyMode ? '••••' : formatPrivateAmount(topPerformerOfDay.dayChangeAmt, currencySymbol)}
                 </span>
               </div>
               <span
-                title={topPerformer.name}
+                data-testid="top-performer-name"
+                title={topPerformerOfDay.name}
                 className="text-[9px] sm:text-[10px] font-bold text-neutral-700 truncate"
               >
-                {topPerformer.name}
+                {topPerformerOfDay.name}
               </span>
             </>
           ) : (
@@ -572,7 +591,7 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
                 —
               </span>
               <span className="text-[9px] sm:text-[10px] font-bold text-neutral-500 truncate">
-                Add holdings to track
+                {investments.length > 0 ? 'Syncing daily prices...' : 'Add holdings to track'}
               </span>
             </>
           )}
