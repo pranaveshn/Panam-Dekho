@@ -6762,11 +6762,11 @@ async function runGetMarketIndices(ctx: any, args: { force?: boolean }) {
       const c = cachedMap.get(idx.key);
       return c && c.price > 0 && (c.change || 0) !== 0 && (!c.changePercent || c.changePercent === 0);
     });
-    const allCoreZero = coreKeys.every((k) => {
+    const anyCoreZero = coreKeys.some((k) => {
       const c = cachedMap.get(k);
       return !c || ((c.change || 0) === 0 && (c.changePercent || 0) === 0);
     });
-    if (!args.force && !hasBrokenZeroPct && !allCoreZero) {
+    if (!args.force && !hasBrokenZeroPct && !anyCoreZero) {
       const coreFresh = coreKeys.every((k) => {
         const c = cachedMap.get(k);
         return c && c.price > 0 && now - c.lastFetchedAt < INDEX_CACHE_TTL_MS;
@@ -6792,10 +6792,13 @@ async function runGetMarketIndices(ctx: any, args: { force?: boolean }) {
       }
     }
 
-    // 2. High-performance batch fetch for global indices via Yahoo Finance (native index points, no FX conversion).
-    // Note: Yahoo ^BSESN (SENSEX) & ^NSEI (NIFTY 50) are 15-min delayed, so exclude them here and resolve via official live BSE India API / Google Finance in Step 3.
+    // 2. High-performance batch fetch for regional indices via Yahoo Finance (native index points, no FX conversion).
+    // Core global & Indian indices resolve via real-time BSE India API / Google Finance in Step 3 (with Yahoo & TradingView fallbacks).
+    const REALTIME_CORE_KEYS = new Set([
+      "nifty50", "sensex", "sp500", "nasdaq100", "nikkei225", "ftse100", "dax", "cac40", "sse", "hangseng",
+    ]);
     const batchMap = await fetchBatchYahooQuotes(
-      indices.filter((i) => i.key !== "sensex" && i.key !== "nifty50").map((i) => i.symbol),
+      indices.filter((i) => !REALTIME_CORE_KEYS.has(i.key)).map((i) => i.symbol),
       { convertToInr: false }
     );
     const resolvedByKey = new Map<
@@ -6814,7 +6817,7 @@ async function runGetMarketIndices(ctx: any, args: { force?: boolean }) {
     const unresolvedIndices: typeof indices = [];
 
     for (const idx of indices) {
-      const q = idx.key === "sensex" || idx.key === "nifty50" ? undefined : batchMap.get(idx.symbol.toUpperCase());
+      const q = REALTIME_CORE_KEYS.has(idx.key) ? undefined : batchMap.get(idx.symbol.toUpperCase());
       const hasValidChange = q && (typeof q.changePercent === "number" || (typeof q.change === "number" && q.change !== 0));
       if (q && q.price > 0 && hasValidChange) {
         const roundedPrice = Math.round(q.price * 100) / 100;
