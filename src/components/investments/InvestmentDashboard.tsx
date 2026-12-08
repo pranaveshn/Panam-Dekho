@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Investment, PortfolioSummary, AssetType } from '../../types';
 import { usePrivacy } from '../../context/PrivacyContext';
-import { ensureClientIndianHolidaysLoaded, getClientGlobalMarketStatusAndCloseMs, isClientGlobalEquity, isIndianStockMarketOpen } from '../../utils/liveMarketService';
+import { ensureClientIndianHolidaysLoaded, fetchLiveMarketIndices, getClientGlobalMarketStatusAndCloseMs, isClientGlobalEquity, isIndianStockMarketOpen } from '../../utils/liveMarketService';
 import { NeoButton } from '../ui/NeoButton';
 import { NeoModal } from '../ui/NeoModal';
 import { formatUserError } from '../../utils/errorUtils';
@@ -177,6 +177,30 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
       });
   }, [investments, selectedFilter, selectedBrokerFilter, searchQuery, sortBy]);
 
+  const loadMarketIndices = async (force: boolean) => {
+    try {
+      const indices = await getMarketIndicesAction({ force });
+      const hasNonZero = indices && indices.some((i) => i.changePercent !== 0 || i.change !== 0);
+      if (indices && indices.length > 0 && hasNonZero) {
+        if (isMountedRef.current) setMarketIndices(indices);
+        return;
+      }
+      const fallback = await fetchLiveMarketIndices();
+      if (isMountedRef.current) {
+        if (fallback.length > 0) setMarketIndices(fallback);
+        else if (indices && indices.length > 0) setMarketIndices(indices);
+      }
+    } catch (err) {
+      console.warn('[Dashboard] Index benchmark fetch failed, trying client fallback:', err);
+      try {
+        const fallback = await fetchLiveMarketIndices();
+        if (isMountedRef.current && fallback.length > 0) setMarketIndices(fallback);
+      } catch {}
+    } finally {
+      if (isMountedRef.current) setHasFetchedIndicesOnce(true);
+    }
+  };
+
   // Real-time market valuation sync for both Mutual Funds & Stocks
   const handleSyncLiveMarket = async (silent = false) => {
     if (syncInFlightRef.current) return;
@@ -188,16 +212,7 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
       }
 
       // 1. Fetch benchmark indices (NIFTY 50 & SENSEX + Global)
-      try {
-        const indices = await getMarketIndicesAction({ force: !silent });
-        if (isMountedRef.current) {
-          if (indices && indices.length > 0) setMarketIndices(indices);
-          setHasFetchedIndicesOnce(true);
-        }
-      } catch (err) {
-        console.warn('[Dashboard] Index benchmark fetch failed:', err);
-        if (isMountedRef.current) setHasFetchedIndicesOnce(true);
-      }
+      await loadMarketIndices(!silent);
 
       // 2. Call Convex backend action to sync holdings with live market ONLY for invested instruments
       const currentInvestments = investmentsRef.current;
@@ -245,16 +260,7 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
     autoDeduplicateHoldingsMutation().catch(() => {});
 
     if (investmentsRef.current.length === 0) {
-      getMarketIndicesAction({})
-        .then((res) => {
-          if (isMountedRef.current) {
-            if (res && res.length > 0) setMarketIndices(res);
-            setHasFetchedIndicesOnce(true);
-          }
-        })
-        .catch(() => {
-          if (isMountedRef.current) setHasFetchedIndicesOnce(true);
-        });
+      loadMarketIndices(false);
     }
 
     return () => {
@@ -285,11 +291,7 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
       // 1. Refresh live global benchmark indices on weekdays (Sat/Sun are closed worldwide)
       const utcDay = new Date().getUTCDay();
       if (utcDay !== 0 && utcDay !== 6) {
-        getMarketIndicesAction({ force: false })
-          .then((res) => {
-            if (isMountedRef.current && res && res.length > 0) setMarketIndices(res);
-          })
-          .catch(() => {});
+        loadMarketIndices(false);
       }
 
       const currentInvestments = investmentsRef.current;

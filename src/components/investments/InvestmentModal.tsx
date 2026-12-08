@@ -313,6 +313,7 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
             assetType: type,
             notes: lookupNotes,
             isin: currentIsin,
+            schemeCode: resolvedSchemeCode || matchedHolding?.schemeCode,
             ticker: currentTicker,
           });
           if (serverRes && serverRes.price > 0) result = serverRes;
@@ -340,6 +341,7 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
             assetType: type,
             notes: lookupNotes,
             isin: currentIsin,
+            schemeCode: resolvedSchemeCode || matchedHolding?.schemeCode,
             ticker: currentTicker,
           });
           if (serverRes && serverRes.price > 0) result = serverRes;

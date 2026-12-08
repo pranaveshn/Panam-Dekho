@@ -1676,6 +1676,19 @@ export async function fetchLiveFxRateToInr(currency: string): Promise<number | n
   }
 
   try {
+    const res = await fetch(`https://api.frankfurter.dev/v1/latest?base=${encodeURIComponent(norm)}&symbols=INR`, {
+      signal: AbortSignal.timeout(3500),
+    });
+    if (res.ok) {
+      const data: any = await res.json();
+      const rate = data?.rates?.INR;
+      if (typeof rate === 'number' && rate > 0) {
+        return rate / divisor;
+      }
+    }
+  } catch {}
+
+  try {
     const res = await fetch(`https://api.frankfurter.app/latest?from=${encodeURIComponent(norm)}&to=INR`, {
       signal: AbortSignal.timeout(3500),
     });
@@ -1741,7 +1754,23 @@ export async function fetchLiveUsdInrRate(): Promise<number | null> {
     }
   } catch {}
 
-  // 4. Quaternary (CORS-enabled): Frankfurter ECB
+  // 4. Quaternary (CORS-enabled): Frankfurter v1 ECB
+  try {
+    const res = await fetch('https://api.frankfurter.dev/v1/latest?base=USD&symbols=INR', {
+      signal: AbortSignal.timeout(3500),
+    });
+    if (res.ok) {
+      const data: any = await res.json();
+      const rate = data?.rates?.INR;
+      if (typeof rate === 'number' && rate > 0) {
+        clientLastKnownLiveUsdInrRate = rate;
+        clientLastUsdInrFetchedAt = now;
+        return rate;
+      }
+    }
+  } catch {}
+
+  // 5. Fallback: Legacy Frankfurter ECB
   try {
     const res = await fetch('https://api.frankfurter.app/latest?from=USD&to=INR', {
       signal: AbortSignal.timeout(3500),
