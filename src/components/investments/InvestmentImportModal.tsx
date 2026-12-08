@@ -635,7 +635,9 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
           name: assetName,
           assetType: targetType,
           notes: notesOrIsin,
-          isin: notesOrIsin,
+          isin: targetHolding?.isin || (/^IN[A-Z0-9]{10}$/i.test((notesOrIsin || '').trim()) ? notesOrIsin!.trim().toUpperCase() : undefined),
+          schemeCode: typeof targetHolding?.schemeCode === 'number' && targetHolding.schemeCode > 0 ? Math.round(targetHolding.schemeCode) : undefined,
+          ticker: targetHolding?.ticker,
           statementPrice: sPrice,
           force: true,
         });
@@ -704,6 +706,9 @@ export const InvestmentImportModal: React.FC<InvestmentImportModalProps> = ({
           const cleanPrice = cleanNavPrice(livePrice!, targetType === 'mutual_fund');
           const updated = {
             ...h,
+            isin: h.isin || liveIsin,
+            schemeCode: h.schemeCode || liveSchemeCode,
+            ticker: h.ticker || (!liveSchemeCode && liveSymbol && !liveSymbol.endsWith('_INR_G') ? liveSymbol : undefined),
             currentPrice: cleanPrice,
             isLiveSynced: true,
             liveNavDate: liveDate || h.liveNavDate,
