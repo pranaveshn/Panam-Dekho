@@ -53,7 +53,7 @@ const FAQ_ITEMS = [
   },
   {
     q: 'Where do live stock prices and mutual fund NAVs come from?',
-    a: 'Mutual fund NAVs are fetched daily from official AMFI India feeds, and stock/ETF/index quotes are synced from public market feeds (NSE/BSE & global tickers) without sharing your personal identity.',
+    a: 'Mutual fund NAVs are fetched daily from official AMFI India feeds, and stock/ETF/index quotes are synced live across NSE, BSE, US, and global markets (with automatic FX conversion) without sharing your personal identity.',
   },
   {
     q: 'Can I undo an imported statement if something looks wrong?',
@@ -246,7 +246,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
           </h1>
 
           <p className="text-sm sm:text-base font-semibold text-neutral-800 leading-relaxed max-w-xl">
-            All-in-one Indian personal finance &amp; wealth engine — track stocks, mutual funds, wallets, and recurring budgets behind a tactile <strong className="font-black underline decoration-2 decoration-[#FF4D8D]">4 &amp; 6-digit PIN security lock</strong>.
+            All-in-one personal finance &amp; global wealth engine — track Indian &amp; global stocks, ETFs, mutual funds, wallets, and recurring budgets behind a tactile <strong className="font-black underline decoration-2 decoration-[#FF4D8D]">4 &amp; 6-digit PIN security lock</strong>.
           </p>
 
           <div id="features" className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
@@ -275,8 +275,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
                 <TrendingUp size={16} strokeWidth={2.5} />
               </div>
               <div className="text-xs font-bold leading-snug">
-                <span className="text-[#121212] font-black uppercase block mb-0.5">Live NSE/BSE &amp; AMFI NAV</span>
-                Automatic market-hours equity quotes and daily mutual fund NAVs.
+                <span className="text-[#121212] font-black uppercase block mb-0.5">Live Global &amp; Indian Markets</span>
+                Real-time quotes for NSE, BSE, US &amp; global stocks/ETFs, plus daily AMFI NAVs.
               </div>
             </div>
 
@@ -628,18 +628,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
           >
             Terms of Service
           </button>
-          <a
-            href="#faq"
-            className="font-black text-[#121212] hover:text-[#0066FF] underline"
-          >
-            FAQ
-          </a>
-          <a
-            href="mailto:supportteampanampaaru@gmail.com"
-            className="font-black text-[#121212] hover:text-[#0066FF] underline"
-          >
-            Support
-          </a>
           <a href="https://sellwithboost.com" target="_blank" rel="noopener noreferrer">
             <img
               src="https://sellwithboost.com/badge/listing.svg"
