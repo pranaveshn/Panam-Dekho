@@ -1,6 +1,6 @@
 import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { getAuthUserId, invalidateSessions, modifyAccountCredentials } from "@convex-dev/auth/server";
 
 export type AuthGateFlow = "signIn" | "signUp" | "reset";
@@ -256,6 +256,18 @@ export const checkEmailConflictForSignUp = internalQuery({
   },
   handler: async (ctx, args) => {
     const normEmail = normalizeEmail(args.email);
+
+    // Check password authAccounts directly (covers older accounts where users.email may be unset/unnormalized)
+    const passwordAcc = await ctx.db
+      .query("authAccounts")
+      .withIndex("providerAndAccountId", (q) =>
+        q.eq("provider", "password").eq("providerAccountId", normEmail)
+      )
+      .first();
+    if (passwordAcc) {
+      return { conflict: "password" as const };
+    }
+
     const existingUsers = await ctx.db
       .query("users")
       .withIndex("email", (q) => q.eq("email", normEmail))
@@ -266,12 +278,10 @@ export const checkEmailConflictForSignUp = internalQuery({
         .query("authAccounts")
         .withIndex("userIdAndProvider", (q) => q.eq("userId", u._id))
         .collect();
-      const hasGoogle = accounts.some((a) => a.provider === "google");
-      if (hasGoogle) {
+      if (accounts.some((a) => a.provider === "google")) {
         return { conflict: "google" as const };
       }
-      const hasPassword = accounts.some((a) => a.provider === "password");
-      if (hasPassword) {
+      if (accounts.some((a) => a.provider === "password")) {
         return { conflict: "password" as const };
       }
     }
@@ -412,7 +422,7 @@ export const recoverPasswordWithKey = action({
     });
 
     if (!target || !target.hasRecoveryKey || !target.recoveryKeyHash || !target.recoveryKeySalt) {
-      throw new Error("Invalid email or recovery key.");
+      throw new ConvexError("Invalid email or recovery key.");
     }
 
     const candidateHash = await sha256Hex(
@@ -420,7 +430,7 @@ export const recoverPasswordWithKey = action({
     );
 
     if (!timingSafeEqual(candidateHash, target.recoveryKeyHash)) {
-      throw new Error("Invalid email or recovery key.");
+      throw new ConvexError("Invalid email or recovery key.");
     }
 
     await modifyAccountCredentials(ctx, {

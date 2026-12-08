@@ -1,6 +1,7 @@
 import Google from "@auth/core/providers/google";
 import { Password } from "@convex-dev/auth/providers/Password";
 import { convexAuth } from "@convex-dev/auth/server";
+import { ConvexError } from "convex/values";
 import { internal } from "./_generated/api";
 import { MutationCtx } from "./_generated/server";
 import { normalizeEmail, sha256Hex, validatePasswordStrength } from "./authSecurity";
@@ -50,14 +51,25 @@ const SecurePassword = {
         email: normEmail,
       });
       if (conflict === "google") {
-        throw new Error("This email is already registered with Google. Please sign in with Google.");
+        throw new ConvexError("This email is already registered with Google. Please sign in with Google.");
       }
       if (conflict === "password") {
-        throw new Error("An account with this email already exists. Please sign in instead.");
+        throw new ConvexError("An account with this email already exists. Please sign in instead.");
       }
     }
 
-    return await basePassword.authorize({ ...params, email: normEmail }, ctx);
+    try {
+      return await basePassword.authorize({ ...params, email: normEmail }, ctx);
+    } catch (err: any) {
+      const msg = String(err?.message || "");
+      if (msg.includes("InvalidSecret") || msg.includes("InvalidAccountId") || msg.includes("Invalid credentials")) {
+        throw new ConvexError("Incorrect email or password.");
+      }
+      if (msg.includes("already exists")) {
+        throw new ConvexError("An account with this email already exists. Please sign in instead.");
+      }
+      throw err;
+    }
   },
 };
 
