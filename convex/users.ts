@@ -97,9 +97,37 @@ export const updateProfile = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
 
+    const user = await ctx.db.get(userId);
+    if (!user) throw new Error("User not found");
+
     const updates: any = {};
-    if (args.name !== undefined) updates.name = args.name;
-    if (args.email !== undefined) updates.email = args.email;
+    if (args.name !== undefined) {
+      const trimmedName = args.name.trim();
+      if (!trimmedName || trimmedName.length > 80) {
+        throw new Error("Display name must be between 1 and 80 characters.");
+      }
+      updates.name = trimmedName;
+    }
+
+    // Prevent arbitrary email spoofing / account confusion:
+    // Only allow setting email if the user currently has none and it isn't claimed by another user.
+    if (args.email !== undefined) {
+      const normEmail = args.email.trim().toLowerCase();
+      const currentEmail = (user.email || "").trim().toLowerCase();
+      if (normEmail && normEmail !== currentEmail) {
+        if (currentEmail) {
+          throw new Error("Email address cannot be changed directly for security reasons.");
+        }
+        const existing = await ctx.db
+          .query("users")
+          .withIndex("email", (q) => q.eq("email", normEmail))
+          .first();
+        if (existing && existing._id !== userId) {
+          throw new Error("This email address is already in use.");
+        }
+        updates.email = normEmail;
+      }
+    }
 
     if (Object.keys(updates).length > 0) {
       await ctx.db.patch(userId, updates);

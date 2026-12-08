@@ -147,7 +147,7 @@ export default defineSchema({
     .index("by_user", ["userId"])
     .index("by_user_type", ["userId", "type"]),
 
-  // 6-Digit PIN Security Lock Cloud Storage (Zero local storage persistence)
+  // 6-Digit PIN Security Lock & Recovery Key Cloud Storage (Zero local storage persistence)
   userSecurity: defineTable({
     userId: v.id("users"),
     pinEnabled: v.boolean(),
@@ -157,8 +157,31 @@ export default defineSchema({
     autoLockTimeoutMs: v.number(),
     failedAttempts: v.number(),
     lastFailedAttemptAt: v.optional(v.number()),
+    recoveryKeyHash: v.optional(v.string()),
+    recoveryKeySalt: v.optional(v.string()),
+    recoveryKeyUpdatedAt: v.optional(v.number()),
     updatedAt: v.number(),
   }).index("by_user", ["userId"]),
+
+  // Per-IP Auth Rate Limits (5/hr for signUp & reset, 10/hr for signIn)
+  authIpRateLimits: defineTable({
+    ipHash: v.string(),
+    bucket: v.union(v.literal("signIn"), v.literal("signUpOrReset")),
+    windowStart: v.number(),
+    count: v.number(),
+    updatedAt: v.number(),
+  }).index("by_ip_bucket", ["ipHash", "bucket"]),
+
+  // Single-use short-lived Gate Tokens issued by /api/auth/gate after IP rate-limit & Turnstile checks
+  authGateTokens: defineTable({
+    tokenHash: v.string(),
+    flow: v.union(v.literal("signIn"), v.literal("signUp"), v.literal("reset")),
+    ipHash: v.string(),
+    expiresAt: v.number(),
+    usedAt: v.optional(v.number()),
+  })
+    .index("by_token_hash", ["tokenHash"])
+    .index("by_expires", ["expiresAt"]),
 
   // User Cloud Preferences (Currency, Month Start Day, etc.)
   userSettings: defineTable({

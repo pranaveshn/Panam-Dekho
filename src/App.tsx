@@ -34,6 +34,7 @@ import { Header } from './components/layout/Header';
 import { Sidebar, NavTab } from './components/layout/Sidebar';
 import { BottomNav } from './components/layout/BottomNav';
 import { AuthScreen } from './components/auth/AuthScreen';
+import { RecoveryKeyModal } from './components/auth/RecoveryKeyModal';
 import { PinLockScreen } from './components/pin/PinLockScreen';
 import { SecuringSessionScreen } from './components/pin/SecuringSessionScreen';
 import { PinSetupModal } from './components/pin/PinSetupModal';
@@ -72,6 +73,7 @@ const DEFAULT_CATEGORIES_BY_TYPE: CategoriesByType = {
 export function AppContent() {
   const { isAuthenticated, isLoading: isAuthLoading } = useConvexAuth();
   const { isPinLoading, isLocked } = usePinLock();
+  const [signupRecoveryKey, setSignupRecoveryKey] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -166,6 +168,7 @@ export function AppContent() {
   const removeInvestmentMutation = useMutation(api.investments.remove);
   const updateSettingsMutation = useMutation(api.users.updateSettings);
   const initializeUserDataMutation = useMutation(api.users.initializeUserData);
+  const ensureSignupRecoveryKeyMutation = useMutation(api.authSecurity.ensureSignupRecoveryKey);
   const autoClassifyCommoditiesMutation = useMutation(api.investments.autoClassifyCommodities);
   const autoDeduplicateHoldingsMutation = useMutation(api.investments.autoDeduplicateExistingHoldings);
 
@@ -187,8 +190,21 @@ export function AppContent() {
       checkAndRenewRecurringBudgetsMutation().catch(() => {});
       autoClassifyCommoditiesMutation().catch(() => {});
       autoDeduplicateHoldingsMutation().catch(() => {});
+
+      try {
+        if (sessionStorage.getItem('panam_pending_recovery_prompt') === '1') {
+          sessionStorage.removeItem('panam_pending_recovery_prompt');
+          ensureSignupRecoveryKeyMutation()
+            .then((res) => {
+              if (res?.recoveryKey) {
+                setSignupRecoveryKey(res.recoveryKey);
+              }
+            })
+            .catch(() => {});
+        }
+      } catch { }
     }
-  }, [isAuthenticated, initializeUserDataMutation, checkAndRenewRecurringBudgetsMutation, autoClassifyCommoditiesMutation, autoDeduplicateHoldingsMutation]);
+  }, [isAuthenticated, initializeUserDataMutation, checkAndRenewRecurringBudgetsMutation, autoClassifyCommoditiesMutation, autoDeduplicateHoldingsMutation, ensureSignupRecoveryKeyMutation]);
 
   useEffect(() => {
     if (!isAuthenticated || isLocked) return;
@@ -864,6 +880,15 @@ export function AppContent() {
         isOpen={isPinSetupModalOpen}
         onClose={() => setIsPinSetupModalOpen(false)}
       />
+
+      {signupRecoveryKey && (
+        <RecoveryKeyModal
+          isOpen={Boolean(signupRecoveryKey)}
+          recoveryKey={signupRecoveryKey}
+          userEmail={user?.email}
+          onClose={() => setSignupRecoveryKey(null)}
+        />
+      )}
 
       <NotificationModal
         isOpen={isNotificationsOpen}

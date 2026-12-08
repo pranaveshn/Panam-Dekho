@@ -6,8 +6,11 @@ import { NeoModal } from '../components/ui/NeoModal';
 import { UserAvatar } from '../components/ui/UserAvatar';
 import { usePinLock } from '../context/PinLockContext';
 import { useAuthActions } from '@convex-dev/auth/react';
-import { useMutation } from 'convex/react';
+import { useMutation, useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
+import { RecoveryKeyModal } from '../components/auth/RecoveryKeyModal';
+import { toast } from 'sonner';
+import { formatUserError } from '../utils/errorUtils';
 import {
   Lock,
   Globe,
@@ -39,6 +42,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const { isPinEnabled, pinLength, autoLockTimeoutMs } = usePinLock();
   const { signOut } = useAuthActions();
   const updateProfileMutation = useMutation(api.users.updateProfile);
+  const recoveryStatus = useQuery(api.authSecurity.getRecoveryKeyStatus);
+  const generateRecoveryKeyMutation = useMutation(api.authSecurity.generateMyRecoveryKey);
+  const [generatedRecoveryKey, setGeneratedRecoveryKey] = useState<string | null>(null);
+  const [isGeneratingKey, setIsGeneratingKey] = useState(false);
 
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [selectedCurrency, setSelectedCurrency] = useState(currentCurrency);
@@ -82,11 +89,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       setIsSavingProfile(true);
       await updateProfileMutation({
         name: editName.trim() || undefined,
-        email: editEmail.trim() || undefined,
+        email: !user?.email ? (editEmail.trim() || undefined) : undefined,
       });
       setIsEditProfileOpen(false);
       setSavedSuccess(true);
       setTimeout(() => setSavedSuccess(false), 2000);
+    } catch (err: any) {
+      toast.error(formatUserError(err, 'Failed to update profile'));
     } finally {
       setIsSavingProfile(false);
     }
@@ -305,6 +314,48 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <span>Sign Out</span>
           </NeoButton>
         </div>
+
+        {/* Backup Recovery Key Section */}
+        <div className="p-3.5 sm:p-4 bg-[#FFFDF5] border-2 border-[#121212] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex flex-col gap-1">
+            <span className="text-xs font-black uppercase text-[#121212]">
+              Backup Recovery Key
+            </span>
+            <span className="text-[11px] font-bold text-neutral-600">
+              {recoveryStatus?.hasRecoveryKey
+                ? 'Active · Use this key to reset your email password if locked out.'
+                : 'Not generated yet · Recommended for email/password accounts.'}
+            </span>
+          </div>
+          <NeoButton
+            variant="outline"
+            size="sm"
+            disabled={isGeneratingKey}
+            onClick={async () => {
+              try {
+                setIsGeneratingKey(true);
+                const res = await generateRecoveryKeyMutation();
+                if (res?.recoveryKey) {
+                  setGeneratedRecoveryKey(res.recoveryKey);
+                }
+              } catch (err: any) {
+                toast.error(formatUserError(err, 'Failed to generate recovery key'));
+              } finally {
+                setIsGeneratingKey(false);
+              }
+            }}
+            className="flex items-center justify-center gap-1.5 w-full sm:w-auto"
+          >
+            <KeyRound size={14} />
+            <span>
+              {isGeneratingKey
+                ? 'Generating...'
+                : recoveryStatus?.hasRecoveryKey
+                  ? 'Rotate Recovery Key'
+                  : 'Generate Recovery Key'}
+            </span>
+          </NeoButton>
+        </div>
       </div>
 
       {/* Edit Profile Modal */}
@@ -329,6 +380,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             value={editEmail}
             onChange={(e) => setEditEmail(e.target.value)}
             placeholder="your.email@example.com"
+            disabled={Boolean(user?.email)}
             required
           />
 
@@ -363,6 +415,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <img src="https://sellwithboost.com/badge/listing.svg" alt="Listed on Sell With boost" style={{ height: '40px', width: 'auto' }} />
         </a>
       </div>
+
+      {generatedRecoveryKey && (
+        <RecoveryKeyModal
+          isOpen={Boolean(generatedRecoveryKey)}
+          recoveryKey={generatedRecoveryKey}
+          userEmail={user?.email}
+          title="YOUR BACKUP RECOVERY KEY"
+          onClose={() => setGeneratedRecoveryKey(null)}
+        />
+      )}
 
     </div>
   );
