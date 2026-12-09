@@ -3787,6 +3787,38 @@ export const internalListAllMfCache = internalQuery({
 
 const HOLIDAY_CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 
+// Adaptive Endpoint Health Registry: automatically demotes deprecated (404/410) or
+// rate-limited/failing (403/429/5xx) endpoints so subsequent calls immediately route to healthy providers.
+const endpointDemotedUntil = new Map<string, number>();
+
+async function fetchJsonWithEndpointFallback<T = any>(
+  candidates: Array<{ key: string; url: string; headers?: Record<string, string>; timeoutMs?: number }>
+): Promise<{ data: T; providerKey: string } | null> {
+  const now = Date.now();
+  const healthy = candidates.filter((c) => (endpointDemotedUntil.get(c.key) ?? 0) <= now);
+  const ordered = healthy.length > 0 ? [...healthy, ...candidates.filter((c) => !healthy.includes(c))] : candidates;
+
+  for (const cand of ordered) {
+    try {
+      const res = await fetch(cand.url, {
+        headers: cand.headers || { Accept: "application/json", "User-Agent": DESKTOP_USER_AGENT },
+        signal: AbortSignal.timeout(cand.timeoutMs ?? 4500),
+      });
+      if (res.ok) {
+        endpointDemotedUntil.delete(cand.key);
+        const data = (await res.json()) as T;
+        return { data, providerKey: cand.key };
+      }
+      // Demote deprecated (404/410) for 24h; rate-limited/blocked/server error for 30m
+      const demoteMs = res.status === 404 || res.status === 410 ? 24 * 60 * 60 * 1000 : 30 * 60 * 1000;
+      endpointDemotedUntil.set(cand.key, Date.now() + demoteMs);
+    } catch {
+      endpointDemotedUntil.set(cand.key, Date.now() + 10 * 60 * 1000);
+    }
+  }
+  return null;
+}
+
 // Indian NSE/BSE trading holidays dynamically loaded from Upstox public API
 let indianHolidayCache: { dates: Set<string>; year: number; fetchedAt: number } | null = null;
 // Special weekend trading sessions (e.g. Muhurat Trading, Budget Day) detected via ^NSEI
@@ -3802,15 +3834,33 @@ export async function ensureIndianHolidaysLoaded(forceRefresh = false): Promise<
   if (!forceRefresh && indianHolidayCache && indianHolidayCache.year === istYear && now - indianHolidayCache.fetchedAt < HOLIDAY_CACHE_TTL_MS) {
     return indianHolidayCache.dates;
   }
-  try {
-    const res = await fetch("https://api.upstox.com/v2/market/holidays", {
+
+  const holidayResult = await fetchJsonWithEndpointFallback<any>([
+    {
+      key: "india_holiday_upstox_v2",
+      url: "https://api.upstox.com/v2/market/holidays",
       headers: { Accept: "application/json", "User-Agent": DESKTOP_USER_AGENT },
-      signal: AbortSignal.timeout(4000),
-    });
-    if (res.ok) {
-      const json: any = await res.json();
-      const dates = new Set<string>();
-      for (const item of json?.data || []) {
+      timeoutMs: 4000,
+    },
+    {
+      key: "india_holiday_nse",
+      url: "https://www.nseindia.com/api/holiday-master?type=trading",
+      headers: { "User-Agent": DESKTOP_USER_AGENT, Accept: "application/json", Referer: "https://www.nseindia.com/" },
+      timeoutMs: 4000,
+    },
+    {
+      key: "india_holiday_bse",
+      url: "https://api.bseindia.com/BseIndiaAPI/api/HolidayList/w",
+      headers: { "User-Agent": DESKTOP_USER_AGENT, Accept: "application/json", Referer: "https://www.bseindia.com/" },
+      timeoutMs: 4000,
+    },
+  ]);
+
+  if (holidayResult) {
+    const dates = new Set<string>();
+    const payload = holidayResult.data;
+    if (holidayResult.providerKey === "india_holiday_upstox_v2") {
+      for (const item of payload?.data || []) {
         const closed: string[] = Array.isArray(item?.closed_exchanges) ? item.closed_exchanges : [];
         if (
           item?.date &&
@@ -3820,36 +3870,30 @@ export async function ensureIndianHolidaysLoaded(forceRefresh = false): Promise<
           dates.add(String(item.date).trim());
         }
       }
-      indianHolidayCache = { dates, year: istYear, fetchedAt: now };
-      return dates;
-    }
-  } catch {}
-
-  // Fallback: Official NSE India trading holiday master
-  try {
-    const nseRes = await fetch("https://www.nseindia.com/api/holiday-master?type=trading", {
-      headers: { "User-Agent": DESKTOP_USER_AGENT, Accept: "application/json" },
-      signal: AbortSignal.timeout(4000),
-    });
-    if (nseRes.ok) {
-      const nseJson: any = await nseRes.json();
-      const dates = new Set<string>();
-      const list = Array.isArray(nseJson?.CM) ? nseJson.CM : Array.isArray(nseJson?.CBM) ? nseJson.CBM : [];
+    } else if (holidayResult.providerKey === "india_holiday_nse") {
+      const list = Array.isArray(payload?.CM) ? payload.CM : Array.isArray(payload?.CBM) ? payload.CBM : [];
       for (const item of list) {
         const dt = String(item?.tradingDate || "").trim();
         if (dt) {
           const parsed = new Date(dt);
-          if (!isNaN(parsed.getTime())) {
-            dates.add(parsed.toISOString().slice(0, 10));
-          }
+          if (!isNaN(parsed.getTime())) dates.add(parsed.toISOString().slice(0, 10));
         }
       }
-      if (dates.size > 0) {
-        indianHolidayCache = { dates, year: istYear, fetchedAt: now };
-        return dates;
+    } else if (holidayResult.providerKey === "india_holiday_bse") {
+      const list = Array.isArray(payload?.Table) ? payload.Table : Array.isArray(payload) ? payload : [];
+      for (const item of list) {
+        const dt = String(item?.HolidayDate || item?.HDate || item?.date || "").trim();
+        if (dt) {
+          const parsed = new Date(dt);
+          if (!isNaN(parsed.getTime())) dates.add(parsed.toISOString().slice(0, 10));
+        }
       }
     }
-  } catch {}
+    if (dates.size > 0 || holidayResult.providerKey === "india_holiday_upstox_v2") {
+      indianHolidayCache = { dates, year: istYear, fetchedAt: now };
+      return dates;
+    }
+  }
   return indianHolidayCache?.dates ?? new Set<string>();
 }
 
@@ -3866,54 +3910,52 @@ interface DailyExchangeSession {
 const globalDailySessionCache = new Map<string, DailyExchangeSession>();
 
 export async function ensureCountryHolidaysLoaded(countryCode: string, year: number): Promise<Set<string>> {
-  const cacheKey = `${countryCode.toUpperCase()}_${year}`;
+  const cc = countryCode.toUpperCase();
+  const cacheKey = `${cc}_${year}`;
   const now = Date.now();
   const existing = globalHolidayCache.get(cacheKey);
   if (existing && now - existing.fetchedAt < HOLIDAY_CACHE_TTL_MS) {
     return existing.dates;
   }
-  try {
-    const res = await fetch(`https://date.nager.at/api/v3/PublicHolidays/${year}/${encodeURIComponent(countryCode)}`, {
+
+  const res = await fetchJsonWithEndpointFallback<any[]>([
+    {
+      key: "global_holiday_nager_v3",
+      url: `https://date.nager.at/api/v3/PublicHolidays/${year}/${encodeURIComponent(cc)}`,
       headers: { Accept: "application/json" },
-      signal: AbortSignal.timeout(4000),
-    });
-    if (res.ok) {
-      const list: any[] = await res.json();
-      const dates = new Set<string>();
-      for (const item of list || []) {
+      timeoutMs: 4000,
+    },
+    {
+      key: "global_holiday_openholidays",
+      url: `https://openholidaysapi.org/PublicHolidays?countryIsoCode=${encodeURIComponent(cc)}&validFrom=${year}-01-01&validTo=${year}-12-31`,
+      headers: { Accept: "application/json" },
+      timeoutMs: 4000,
+    },
+  ]);
+
+  if (res && Array.isArray(res.data)) {
+    const dates = new Set<string>();
+    if (res.providerKey === "global_holiday_nager_v3") {
+      for (const item of res.data) {
         const types: string[] = Array.isArray(item?.types) ? item.types : [];
-        // Market closures align with nationwide ("global": true) Public or Bank holidays
         if (item?.date && item?.global !== false && (types.includes("Public") || types.includes("Bank") || types.length === 0)) {
           dates.add(String(item.date).trim());
         }
       }
       globalHolidayCache.set(cacheKey, { dates, fetchedAt: now });
       return dates;
-    }
-  } catch {}
-
-  // Fallback: OpenHolidaysAPI (covers European countries)
-  try {
-    const ohRes = await fetch(
-      `https://openholidaysapi.org/PublicHolidays?countryIsoCode=${encodeURIComponent(countryCode.toUpperCase())}&validFrom=${year}-01-01&validTo=${year}-12-31`,
-      { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(4000) }
-    );
-    if (ohRes.ok) {
-      const list: any[] = await ohRes.json();
-      if (Array.isArray(list) && list.length > 0) {
-        const dates = new Set<string>();
-        for (const item of list) {
-          if (item?.startDate && item?.nationwide !== false) {
-            dates.add(String(item.startDate).slice(0, 10));
-          }
-        }
-        if (dates.size > 0) {
-          globalHolidayCache.set(cacheKey, { dates, fetchedAt: now });
-          return dates;
+    } else if (res.providerKey === "global_holiday_openholidays" && res.data.length > 0) {
+      for (const item of res.data) {
+        if (item?.startDate && item?.nationwide !== false) {
+          dates.add(String(item.startDate).slice(0, 10));
         }
       }
+      if (dates.size > 0) {
+        globalHolidayCache.set(cacheKey, { dates, fetchedAt: now });
+        return dates;
+      }
     }
-  } catch {}
+  }
   return existing?.dates ?? new Set<string>();
 }
 
@@ -4097,32 +4139,37 @@ async function fetchYahooTradingSession(
   timeZone: string,
   normalDurationMin: number
 ): Promise<{ ok: boolean; sessionDateStr?: string; openMin?: number; closeMin?: number; isEarlyClose?: boolean }> {
-  try {
-    const res = await fetch(
-      `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(benchmarkTicker)}?range=1d&interval=1d`,
-      {
-        headers: { "User-Agent": DESKTOP_USER_AGENT, Accept: "application/json" },
-        signal: AbortSignal.timeout(4500),
-      }
-    );
-    if (!res.ok) return { ok: false };
-    const json: any = await res.json();
-    const reg = json?.chart?.result?.[0]?.meta?.currentTradingPeriod?.regular;
-    if (!reg?.start || !reg?.end) return { ok: false };
-    const startZp = getZonedDateParts(new Date(reg.start * 1000), timeZone);
-    const endZp = getZonedDateParts(new Date(reg.end * 1000), timeZone);
-    const actualDuration = endZp.minutes - startZp.minutes;
-    const isEarlyClose = actualDuration > 0 && actualDuration <= normalDurationMin - 30;
-    return {
-      ok: true,
-      sessionDateStr: startZp.dateStr,
-      openMin: startZp.minutes,
-      closeMin: endZp.minutes,
-      isEarlyClose,
-    };
-  } catch {
-    return { ok: false };
-  }
+  const encoded = encodeURIComponent(benchmarkTicker);
+  const res = await fetchJsonWithEndpointFallback<any>([
+    {
+      key: "yahoo_chart_q1",
+      url: `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=1d&interval=1d`,
+      timeoutMs: 4500,
+    },
+    {
+      key: "yahoo_chart_q2",
+      url: `https://query2.finance.yahoo.com/v8/finance/chart/${encoded}?range=1d&interval=1d`,
+      timeoutMs: 4500,
+    },
+    {
+      key: "yahoo_chart_q3",
+      url: `https://query3.finance.yahoo.com/v8/finance/chart/${encoded}?range=1d&interval=1d`,
+      timeoutMs: 4500,
+    },
+  ]);
+  const reg = res?.data?.chart?.result?.[0]?.meta?.currentTradingPeriod?.regular;
+  if (!reg?.start || !reg?.end) return { ok: false };
+  const startZp = getZonedDateParts(new Date(reg.start * 1000), timeZone);
+  const endZp = getZonedDateParts(new Date(reg.end * 1000), timeZone);
+  const actualDuration = endZp.minutes - startZp.minutes;
+  const isEarlyClose = actualDuration > 0 && actualDuration <= normalDurationMin - 30;
+  return {
+    ok: true,
+    sessionDateStr: startZp.dateStr,
+    openMin: startZp.minutes,
+    closeMin: endZp.minutes,
+    isEarlyClose,
+  };
 }
 
 /**
