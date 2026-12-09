@@ -4246,7 +4246,8 @@ async function hydrateIndianCalendar(ctx: any): Promise<Set<string>> {
 async function resolveGlobalDailySession(
   ctx: any,
   sched: ExchangeSchedule,
-  zp: { year: number; dayOfWeek: number; dateStr: string }
+  zp: { year: number; dayOfWeek: number; dateStr: string },
+  symbolOrTicker?: string
 ): Promise<DailyExchangeSession> {
   const cacheKey = `${sched.countryCode}_${zp.dateStr}`;
   const now = Date.now();
@@ -4285,7 +4286,7 @@ async function resolveGlobalDailySession(
   let earlyCloseMin: number | undefined;
   let resolvedByYahoo = false;
 
-  const benchmark = COUNTRY_BENCHMARK_TICKERS[sched.countryCode];
+  const benchmark = COUNTRY_BENCHMARK_TICKERS[sched.countryCode] || symbolOrTicker;
   if (benchmark) {
     const ySession = await fetchYahooTradingSession(benchmark, sched.timeZone, normalDur);
     if (ySession.ok && ySession.sessionDateStr) {
@@ -4332,7 +4333,7 @@ async function getGlobalMarketStatusAndCloseMs(
   const tradingDays = sched.tradingDays || [1, 2, 3, 4, 5];
   const now = new Date();
   const zp = getZonedDateParts(now, sched.timeZone);
-  const dailySession = await resolveGlobalDailySession(ctx, sched, zp);
+  const dailySession = await resolveGlobalDailySession(ctx, sched, zp, symbolOrTicker);
   const holidays = await ensureCountryHolidaysLoaded(sched.countryCode, zp.year);
 
   const isHoliday = dailySession.isHoliday;
@@ -5568,13 +5569,20 @@ export const internalPurgeStaleStockCache = internalMutation({
  * grace window for active searches and preserving all system/index/calendar markers.
  */
 export const internalPurgeUnusedAssetCachesJob = internalMutation({
-  args: {},
-  handler: async (ctx) => {
+  args: {
+    ignoreGraceWindow: v.optional(v.boolean()),
+    phase: v.optional(v.union(v.literal("mf"), v.literal("stock"))),
+    cursor: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
     const now = Date.now();
-    const graceCutoff = now - 60 * 60 * 1000; // 1-hour grace window
+    const graceCutoff = args.ignoreGraceWindow ? now + 1 : now - 60 * 60 * 1000; // 1-hour grace window for automated cron
     const markerCutoff = now - 3 * 24 * 60 * 60 * 1000; // prune old daily date markers after 3 days
+    const phase = args.phase ?? "mf";
+    const PAGE_SIZE = 150;
 
-    const allInvestments = await ctx.db.query("investments").collect();
+    // Bounded read of active investments to build allowlist for name/ticker matching
+    const allInvestments = await ctx.db.query("investments").take(5000);
 
     const activeMfIsins = new Set<string>();
     const activeMfCodes = new Set<number>();
@@ -5586,15 +5594,17 @@ export const internalPurgeUnusedAssetCachesJob = internalMutation({
 
     for (const inv of allInvestments) {
       const combined = `${inv.name} ${inv.notes || ""}`;
+      const anyIsin = inv.isin || extractStockIsin(combined) || extractSecurityIsin(combined);
+      if (inv.schemeCode && inv.schemeCode > 0) {
+        activeMfCodes.add(inv.schemeCode);
+        if (anyIsin) activeMfIsins.add(anyIsin.trim().toUpperCase());
+      }
       if (inv.assetType === "mutual_fund") {
-        const isin = inv.isin || extractSecurityIsin(combined);
-        if (isin) activeMfIsins.add(isin.trim().toUpperCase());
-        if (inv.schemeCode && inv.schemeCode > 0) activeMfCodes.add(inv.schemeCode);
+        if (anyIsin) activeMfIsins.add(anyIsin.trim().toUpperCase());
         const key = normalizeMfSearchKey(inv.name);
         if (key) activeMfKeys.add(key);
       } else {
-        const isin = inv.isin || extractStockIsin(combined) || extractSecurityIsin(combined);
-        if (isin) activeStockIsins.add(isin.trim().toUpperCase());
+        if (anyIsin) activeStockIsins.add(anyIsin.trim().toUpperCase());
         if (inv.ticker) activeStockSymbols.add(inv.ticker.trim().toUpperCase());
         const key = normalizeStockSearchKey(inv.name);
         if (key) activeStockKeys.add(key);
@@ -5602,22 +5612,58 @@ export const internalPurgeUnusedAssetCachesJob = internalMutation({
     }
 
     let purgedMf = 0;
-    const allMfCache = await ctx.db.query("mfNavCache").collect();
-    for (const row of allMfCache) {
-      if (row.lastFetchedAt >= graceCutoff) continue;
-      const inUse =
-        (row.isin && activeMfIsins.has(row.isin.trim().toUpperCase())) ||
-        (row.schemeCode > 0 && activeMfCodes.has(row.schemeCode)) ||
-        (row.searchKey && activeMfKeys.has(row.searchKey));
-      if (!inUse) {
-        await ctx.db.delete(row._id);
-        purgedMf++;
+    let purgedStock = 0;
+
+    if (phase === "mf") {
+      const mfPage = await ctx.db
+        .query("mfNavCache")
+        .paginate({ numItems: PAGE_SIZE, cursor: args.cursor ?? null });
+      for (const row of mfPage.page) {
+        if (row.lastFetchedAt >= graceCutoff) continue;
+        let inUse =
+          (row.isin && activeMfIsins.has(row.isin.trim().toUpperCase())) ||
+          (row.schemeCode > 0 && activeMfCodes.has(row.schemeCode)) ||
+          (row.searchKey && activeMfKeys.has(row.searchKey));
+        if (!inUse && row.schemeCode > 0) {
+          inUse = Boolean(
+            await ctx.db
+              .query("investments")
+              .withIndex("by_scheme_code", (q) => q.eq("schemeCode", row.schemeCode))
+              .first()
+          );
+        }
+        if (!inUse && row.isin) {
+          inUse = Boolean(
+            await ctx.db
+              .query("investments")
+              .withIndex("by_isin", (q) => q.eq("isin", row.isin))
+              .first()
+          );
+        }
+        if (!inUse) {
+          await ctx.db.delete(row._id);
+          purgedMf++;
+        }
       }
+      if (!mfPage.isDone) {
+        await ctx.scheduler.runAfter(0, internal.investments.internalPurgeUnusedAssetCachesJob, {
+          ignoreGraceWindow: args.ignoreGraceWindow,
+          phase: "mf",
+          cursor: mfPage.continueCursor,
+        });
+      } else {
+        await ctx.scheduler.runAfter(0, internal.investments.internalPurgeUnusedAssetCachesJob, {
+          ignoreGraceWindow: args.ignoreGraceWindow,
+          phase: "stock",
+        });
+      }
+      return { phase: "mf", purgedMf, isDone: mfPage.isDone, activeInvestments: allInvestments.length };
     }
 
-    let purgedStock = 0;
-    const allStockCache = await ctx.db.query("stockPriceCache").collect();
-    for (const row of allStockCache) {
+    const stockPage = await ctx.db
+      .query("stockPriceCache")
+      .paginate({ numItems: PAGE_SIZE, cursor: args.cursor ?? null });
+    for (const row of stockPage.page) {
       const isSentinel = row.searchKey?.startsWith("__") || row.symbol?.startsWith("__");
       if (isSentinel) {
         // Prune expired daily date-scoped markers (>3 days old) while keeping __benchmark_index_* and __market_cal_india__
@@ -5633,17 +5679,33 @@ export const internalPurgeUnusedAssetCachesJob = internalMutation({
         continue;
       }
       if (row.lastFetchedAt >= graceCutoff) continue;
-      const inUse =
+      let inUse =
         (row.isin && activeStockIsins.has(row.isin.trim().toUpperCase())) ||
         (row.symbol && activeStockSymbols.has(row.symbol.trim().toUpperCase())) ||
         (row.searchKey && activeStockKeys.has(row.searchKey));
+      if (!inUse && row.isin) {
+        inUse = Boolean(
+          await ctx.db
+            .query("investments")
+            .withIndex("by_isin", (q) => q.eq("isin", row.isin))
+            .first()
+        );
+      }
       if (!inUse) {
         await ctx.db.delete(row._id);
         purgedStock++;
       }
     }
 
-    return { purgedMf, purgedStock, activeInvestments: allInvestments.length };
+    if (!stockPage.isDone) {
+      await ctx.scheduler.runAfter(0, internal.investments.internalPurgeUnusedAssetCachesJob, {
+        ignoreGraceWindow: args.ignoreGraceWindow,
+        phase: "stock",
+        cursor: stockPage.continueCursor,
+      });
+    }
+
+    return { phase: "stock", purgedStock, isDone: stockPage.isDone, activeInvestments: allInvestments.length };
   },
 });
 
