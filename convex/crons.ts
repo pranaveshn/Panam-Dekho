@@ -114,6 +114,26 @@ crons.cron(
 );
 
 /**
+ * Intraday Indian Stocks, ETFs & Gold Sync (08:30 - 16:25 IST Mon-Fri, every 5 mins):
+ * Immediately skips outside 09:15 AM - 03:30 PM IST or on market holidays.
+ */
+crons.cron(
+  "stock-intraday-sync-ist",
+  "*/5 3-10 * * 1-5",
+  internal.investments.internalSyncIntradayStocksJob
+);
+
+/**
+ * Global Equities & 24/7 Crypto Sync (every 30 mins):
+ * Immediately skips if no global equities or crypto holdings exist.
+ */
+crons.cron(
+  "global-crypto-periodic-sync",
+  "15,45 * * * *",
+  internal.investments.internalSyncGlobalAndCryptoJob
+);
+
+/**
  * Mid-Day Mutual Fund NAV Release Window (12:00 PM to 12:30 PM IST)
  * Runs on trading weekdays (Monday through Friday, 1-5).
  * - 12:00 PM IST (06:30 UTC): Stage 1 - Fetches latest AMFI NAVs. If no change detected vs DB, terminates 12:15 & 12:30 PM crons and proceeds straight to night job.

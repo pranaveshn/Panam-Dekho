@@ -171,6 +171,7 @@ export function AppContent() {
   const ensureSignupRecoveryKeyMutation = useMutation(api.authSecurity.ensureSignupRecoveryKey);
   const autoClassifyCommoditiesMutation = useMutation(api.investments.autoClassifyCommodities);
   const autoDeduplicateHoldingsMutation = useMutation(api.investments.autoDeduplicateExistingHoldings);
+  const hasInitialAppSyncRef = useRef(false);
 
   const isLoading = isAuthLoading || cloudInvestments === undefined || cloudPortfolioSummary === undefined;
   const isPortfolioLoading = cloudPortfolioSummary === undefined && isAuthenticated;
@@ -190,6 +191,10 @@ export function AppContent() {
       checkAndRenewRecurringBudgetsMutation().catch(() => {});
       autoClassifyCommoditiesMutation().catch(() => {});
       autoDeduplicateHoldingsMutation().catch(() => {});
+      if (!hasInitialAppSyncRef.current) {
+        hasInitialAppSyncRef.current = true;
+        syncLiveMarketPricesAction({ force: false }).catch(() => {});
+      }
 
       try {
         if (sessionStorage.getItem('panam_pending_recovery_prompt') === '1') {

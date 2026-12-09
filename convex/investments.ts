@@ -1517,6 +1517,91 @@ async function fetchStockQuote(
     addCandidate(clean, true);
   }
 
+  const tokens = clean.split(/[^A-Z0-9]+/).filter((t) => t.length >= 2 && t.length <= 14);
+  // Only add firstToken as candidate if the input was actually a single-word stock ticker (e.g. "ZOMATO" or "RELIANCE")
+  if (tokens.length === 1 && tokens[0].length >= 2) {
+    const firstToken = tokens[0];
+    addCandidate(`${firstToken}.NS`, true);
+    addCandidate(`${firstToken}.BO`, true);
+  }
+
+  const tryResolveFromBatch = async (syms: string[]): Promise<{ price: number; prevClose?: number; symbol?: string; isin?: string } | null> => {
+    if (syms.length === 0) return null;
+    try {
+      const batchMap = await fetchBatchYahooQuotes(syms);
+      const scoredQuotes: { sym: string; price: number; prevClose?: number; score: number }[] = [];
+
+      for (const sym of syms) {
+        const q = batchMap.get(sym);
+        if (q && typeof q.price === "number" && q.price > 0) {
+          let price = q.price;
+          let change = q.change;
+          if (q.currency && q.currency !== "INR") {
+            const fxRate = await fetchLiveFxRateToInr(q.currency);
+            if (!fxRate || fxRate <= 0) continue;
+            price = Math.round(price * fxRate * 100) / 100;
+            if (change !== undefined) {
+              change = Math.round(change * fxRate * 100) / 100;
+            }
+          }
+
+          let score = 50;
+          const cleanSym = sym.replace(/\.(NS|BO)$/i, "").toUpperCase();
+          if (knownTicker && cleanSym === knownTicker.replace(/\.(NS|BO)$/i, "").toUpperCase()) {
+            score += 350;
+          }
+          if (cleanSym === clean || cleanSym === strippedCorporate.replace(/[^A-Z0-9]/g, "")) {
+            score += 250;
+          }
+          if (highPriorityCandidates.includes(sym)) {
+            score += 100;
+          }
+          if (sym.endsWith(".NS")) {
+            score += 25;
+          }
+
+          if (statementPrice && statementPrice > 0) {
+            const ratio = price / statementPrice;
+            const diff = Math.abs(ratio - 1.0);
+            if (diff <= 0.05) {
+              score += 250;
+            } else if (diff <= 0.15) {
+              score += 150;
+            } else if (diff <= 0.35) {
+              score += 75;
+            } else if (ratio < 0.35 || ratio > 2.85) {
+              score -= isin ? 100 : 300;
+            }
+          }
+
+          const prevClose = change !== undefined ? price - change : q.prevClose;
+          scoredQuotes.push({ sym, price, prevClose, score });
+        }
+      }
+
+      if (scoredQuotes.length > 0) {
+        scoredQuotes.sort((a, b) => b.score - a.score);
+        const best = scoredQuotes.find((sq) => sq.score > 0);
+        if (best) {
+          return {
+            price: best.price,
+            prevClose: best.prevClose,
+            symbol: best.sym,
+            isin: isin || undefined,
+          };
+        }
+      }
+    } catch {}
+    return null;
+  };
+
+  // Fast-path: If knownTicker, ISIN, or explicit exchange ticker already gave high-priority candidates,
+  // resolve immediately without spamming Yahoo Finance search endpoints.
+  if (highPriorityCandidates.length > 0) {
+    const fastMatch = await tryResolveFromBatch(highPriorityCandidates);
+    if (fastMatch) return fastMatch;
+  }
+
   // 4. Dynamic Yahoo Finance Search & Candidates for Global / Fallback Securities
   const searchQueries: string[] = [];
   if (clean) searchQueries.push(clean);
@@ -1539,14 +1624,6 @@ async function fetchStockQuote(
     .trim();
   if (simplified && simplified !== clean && simplified.length >= 3) {
     searchQueries.push(simplified);
-  }
-
-  const tokens = clean.split(/[^A-Z0-9]+/).filter((t) => t.length >= 2 && t.length <= 14);
-  // Only add firstToken as candidate if the input was actually a single-word stock ticker (e.g. "ZOMATO" or "RELIANCE")
-  if (tokens.length === 1 && tokens[0].length >= 2) {
-    const firstToken = tokens[0];
-    addCandidate(`${firstToken}.NS`, true);
-    addCandidate(`${firstToken}.BO`, true);
   }
 
   for (const sq of searchQueries) {
@@ -1640,91 +1717,8 @@ async function fetchStockQuote(
 
   // 1. Batch candidates into a single browser session query (single connection instead of multiple hits)
   if (candidates.length > 0) {
-    try {
-      const batchMap = await fetchBatchYahooQuotes(candidates);
-      const scoredQuotes: {
-        sym: string;
-        price: number;
-        prevClose?: number;
-        score: number;
-      }[] = [];
-
-      for (const sym of candidates) {
-        const q = batchMap.get(sym);
-        if (q && typeof q.price === "number" && q.price > 0) {
-          let price = q.price;
-          let change = q.change;
-          if (q.currency && q.currency !== "INR") {
-            const fxRate = await fetchLiveFxRateToInr(q.currency);
-            if (!fxRate || fxRate <= 0) continue;
-            price = Math.round(price * fxRate * 100) / 100;
-            if (change !== undefined) {
-              change = Math.round(change * fxRate * 100) / 100;
-            }
-          }
-
-          let score = 50;
-          const cleanSym = sym.replace(/\.(NS|BO)$/i, "").toUpperCase();
-          if (knownTicker && cleanSym === knownTicker.replace(/\.(NS|BO)$/i, "").toUpperCase()) {
-            score += 350;
-          }
-          if (cleanSym === clean || cleanSym === strippedCorporate.replace(/[^A-Z0-9]/g, "")) {
-            score += 250;
-          }
-          if (highPriorityCandidates.includes(sym)) {
-            score += 100;
-          }
-          if (sym.endsWith(".NS")) {
-            score += 25;
-          }
-
-          // Evaluate statementPrice proximity if available
-          if (statementPrice && statementPrice > 0) {
-            const ratio = price / statementPrice;
-            const diff = Math.abs(ratio - 1.0);
-            if (diff <= 0.05) {
-              score += 250; // Within 5% of statement price
-            } else if (diff <= 0.15) {
-              score += 150; // Within 15%
-            } else if (diff <= 0.35) {
-              score += 75;
-            } else if (ratio < 0.35 || ratio > 2.85) {
-              // Wild divergence from statement price: heavily penalize unless verified by ISIN
-              if (!isin) {
-                score -= 300;
-              } else {
-                score -= 100;
-              }
-            }
-          }
-
-          const prevClose =
-            change !== undefined
-              ? price - change
-              : q.prevClose;
-
-          scoredQuotes.push({
-            sym,
-            price,
-            prevClose,
-            score,
-          });
-        }
-      }
-
-      if (scoredQuotes.length > 0) {
-        scoredQuotes.sort((a, b) => b.score - a.score);
-        const best = scoredQuotes.find((sq) => sq.score > 0);
-        if (best) {
-          return {
-            price: best.price,
-            prevClose: best.prevClose,
-            symbol: best.sym,
-            isin: isin || undefined,
-          };
-        }
-      }
-    } catch {}
+    const batchMatch = await tryResolveFromBatch(candidates);
+    if (batchMatch) return batchMatch;
   }
 
   // 2. Fallback to individual Yahoo Finance chart endpoint with jitter if batch had no match
@@ -3303,6 +3297,32 @@ export async function fetchMfNav(
       const amfiTable = await getAmfiOfficialNavTable();
       const amfiMatch = amfiTable?.isinMap.get(isin.toUpperCase()) || null;
       if (amfiMatch) {
+        const expectedDate = getLatestExpectedMfNavDate();
+        const amfiDateMs = amfiMatch.date ? parseNavDateToMs(amfiMatch.date) : 0;
+        const expectedDateMs = expectedDate ? parseNavDateToMs(expectedDate) : 0;
+        if (amfiMatch.code > 0 && expectedDateMs > 0 && amfiDateMs < expectedDateMs) {
+          try {
+            const latestRes = await fetch(`https://api.mfapi.in/mf/${amfiMatch.code}/latest`, {
+              headers: AMFI_CLEAN_HEADERS,
+              signal: AbortSignal.timeout(3500),
+            });
+            if (latestRes.ok) {
+              const details: any = await latestRes.json();
+              const latest = details?.data?.[0];
+              const mfapiNav = latest?.nav ? parseFloat(latest.nav) : NaN;
+              const mfapiDateMs = latest?.date ? parseNavDateToMs(latest.date) : 0;
+              if (!isNaN(mfapiNav) && mfapiNav > 0 && mfapiDateMs >= amfiDateMs) {
+                return {
+                  nav: mfapiNav,
+                  date: latest.date || amfiMatch.date,
+                  schemeName: details.meta?.scheme_name || amfiMatch.name,
+                  schemeCode: amfiMatch.code,
+                  isin: details.meta?.isin_growth || amfiMatch.isin || isin,
+                };
+              }
+            }
+          } catch {}
+        }
         return {
           nav: amfiMatch.nav,
           date: amfiMatch.date,
@@ -4519,9 +4539,15 @@ export const internalSyncHoldingsFromMfCache = internalMutation({
     const investments = await ctx.db.query("investments").collect();
     let updated = 0;
     const now = Date.now();
+    const todayIst = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(now);
 
     for (const inv of investments) {
-      if (inv.assetType !== "mutual_fund" && !(inv.assetType === "gold" && /fund/i.test(inv.name))) {
+      const isMf =
+        inv.assetType === "mutual_fund" ||
+        (inv.assetType === "gold" && /fund/i.test(inv.name)) ||
+        (Boolean(inv.isin) && inv.isin!.toUpperCase().startsWith("INF")) ||
+        (Boolean(inv.schemeCode) && inv.schemeCode! > 0);
+      if (!isMf) {
         continue;
       }
       let match: (typeof allCache)[0] | undefined;
@@ -4537,15 +4563,41 @@ export const internalSyncHoldingsFromMfCache = internalMutation({
       }
 
       if (match && match.nav > 0) {
+        let shouldApply = true;
+        let clearManual = false;
+        if (inv.manualPrice) {
+          const manualAgeMs = inv.manualPriceUpdatedAt ? now - inv.manualPriceUpdatedAt : now - (inv.updatedAt || inv.createdAt);
+          const manualDateIst = inv.manualPriceUpdatedAt
+            ? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(inv.manualPriceUpdatedAt)
+            : null;
+          const isNextDay = manualAgeMs >= 18 * 60 * 60 * 1000 || (manualDateIst !== null && manualDateIst !== todayIst);
+          const divergent = inv.currentPrice && inv.currentPrice > 0 && Math.abs(match.nav - inv.currentPrice) / match.nav > 0.005;
+          if (isNextDay || divergent) {
+            clearManual = true;
+          } else {
+            shouldApply = false;
+          }
+        }
+
+        if (!shouldApply) continue;
+
         const units = inv.units || (inv.currentPrice ? inv.currentValue / inv.currentPrice : 0);
         const newCurrentValue = units > 0 ? Number((units * match.nav).toFixed(2)) : inv.currentValue;
+        const newPrevClose = match.prevNav && match.prevNav > 0 ? match.prevNav : inv.prevClose;
 
-        if (inv.currentPrice !== match.nav || inv.currentValue !== newCurrentValue) {
+        if (
+          inv.currentPrice !== match.nav ||
+          inv.currentValue !== newCurrentValue ||
+          newPrevClose !== inv.prevClose ||
+          clearManual
+        ) {
           await ctx.db.patch(inv._id, {
             currentPrice: match.nav,
             currentValue: newCurrentValue,
+            prevClose: newPrevClose,
             schemeCode: match.schemeCode || inv.schemeCode,
             isin: match.isin || inv.isin,
+            ...(clearManual ? { manualPrice: false, manualPriceUpdatedAt: undefined } : {}),
             updatedAt: now,
           });
           updated++;
@@ -4698,7 +4750,10 @@ export const internalSyncMfApi6xDailyJob = internalAction({
   handler: async (ctx) => {
     await ensureIndianHolidaysLoaded();
     const marketStatus = getIndianMarketStatus();
-    if (marketStatus.isWeekend || marketStatus.isHoliday) {
+    // Saturday 03:14 AM and 05:10 AM IST runs capture Friday night's late mfapi.in NAV batches
+    const istNow = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+    const isSatEarlyWindow = istNow.getUTCDay() === 6 && marketStatus.currentMinutes <= 360;
+    if ((marketStatus.isWeekend && !isSatEarlyWindow) || marketStatus.isHoliday) {
       console.log(`[MfApi6xDaily] Market closed today (${marketStatus.reason}). Skipping.`);
       return { skipped: true, reason: marketStatus.reason };
     }
@@ -4737,13 +4792,16 @@ export const internalSyncMfApi6xDailyJob = internalAction({
         if (amfi && amfi.nav > 0) {
           const navChanged = !cached || cached.nav !== amfi.nav || (amfi.date && cached.navDate !== amfi.date);
           if (navChanged) {
+            const derivedPrevNav =
+              amfi.prevNav ??
+              (amfi.date && cached?.navDate && cached.navDate !== amfi.date && cached.nav > 0 ? cached.nav : undefined);
             await ctx.runMutation(internal.investments.internalUpsertMfNavCache, {
               isin: amfi.isin || scheme.isin,
               schemeCode: amfi.schemeCode || scheme.schemeCode || 0,
               schemeName: amfi.schemeName || scheme.name,
               nav: amfi.nav,
               navDate: amfi.date || "",
-              prevNav: amfi.prevNav ?? cached?.nav,
+              prevNav: derivedPrevNav,
               searchKey: scheme.searchKey,
             });
             updatedCount++;
@@ -4756,13 +4814,15 @@ export const internalSyncMfApi6xDailyJob = internalAction({
 
     console.log(`[MfApi6xDaily] Verified ${investedSchemes.length} schemes. Updated: ${updatedCount}`);
 
-    if (updatedCount > 0) {
-      // 2. Propagate newly verified NAVs to matching holdings across all users
-      await ctx.runMutation(internal.investments.internalSyncHoldingsFromMfCache, {});
+    // Always propagate latest mfNavCache to user holdings (even if cache was updated earlier)
+    await ctx.runMutation(internal.investments.internalSyncHoldingsFromMfCache, {});
 
-      // 3. Fully sync and reconcile active holdings with live values
+    if (updatedCount > 0) {
       try {
-        await ctx.runAction(internal.investments.internalSyncLiveMarketPrices, { force: false });
+        await ctx.runAction(internal.investments.internalSyncLiveMarketPrices, {
+          force: false,
+          assetTypes: ["mutual_fund", "gold"],
+        });
       } catch (err) {
         console.warn("[MfApi6xDaily] Error in syncLiveMarketPrices:", err);
       }
@@ -5400,17 +5460,38 @@ async function runSyncLiveMarketPrices(
         stockTickersToBatch.push(candidateSym);
       }
     }
+    const prefetchedStockQuotes = new Map<string, { price: number; prevClose?: number; symbol: string }>();
     if (stockTickersToBatch.length > 0) {
       try {
         const batchQuotes = await fetchBatchYahooQuotes(stockTickersToBatch);
+        const fxRates = new Map<string, number>();
         for (const [sym, q] of batchQuotes.entries()) {
           if (q.price > 0) {
+            let price = q.price;
+            let prevClose = q.prevClose;
+            let change = q.change;
+            if (q.currency && q.currency !== "INR") {
+              let fxRate = fxRates.get(q.currency);
+              if (!fxRate) {
+                fxRate = (await fetchLiveFxRateToInr(q.currency)) ?? 0;
+                if (fxRate > 0) fxRates.set(q.currency, fxRate);
+              }
+              if (!fxRate || fxRate <= 0) continue;
+              price = Math.round(price * fxRate * 100) / 100;
+              if (prevClose !== undefined && prevClose > 0) {
+                prevClose = Math.round(prevClose * fxRate * 100) / 100;
+              }
+              if (change !== undefined) {
+                change = Math.round(change * fxRate * 100) / 100;
+              }
+            }
+            prefetchedStockQuotes.set(sym.toUpperCase(), { price, prevClose, symbol: sym.toUpperCase() });
             await ctx.runMutation(internal.investments.internalUpsertStockPriceCache, {
               symbol: sym,
               name: q.shortName || sym,
-              price: q.price,
-              prevClose: q.prevClose,
-              change: q.change,
+              price,
+              prevClose,
+              change,
               changePercent: q.changePercent,
               searchKey: normalizeStockSearchKey(sym),
             });
@@ -5503,30 +5584,41 @@ async function runSyncLiveMarketPrices(
                 if (gRes.isin && !resolvedIsin) resolvedIsin = gRes.isin;
               }
             } else {
-              const stk = await getOrFetchStockPriceWithCache(ctx, task.name, {
-                force: args.force,
-                notes: task.notes,
-                knownIsin: resolvedIsin,
-                knownTicker: resolvedTicker,
-              });
-              if (stk && stk.price > 0) {
-                livePrice = stk.price;
-                prevClose = stk.prevClose;
-                if (stk.symbol) resolvedTicker = stk.symbol;
-                if (stk.isin && !resolvedIsin) resolvedIsin = stk.isin;
+              const candidateSym = (
+                resolvedTicker ||
+                (task.name && (task.name.toUpperCase().endsWith(".NS") || task.name.toUpperCase().endsWith(".BO")) ? task.name : "")
+              ).trim().toUpperCase();
+              const pre = candidateSym ? prefetchedStockQuotes.get(candidateSym) : undefined;
+              if (pre && pre.price > 0) {
+                livePrice = pre.price;
+                prevClose = pre.prevClose;
+                if (pre.symbol) resolvedTicker = pre.symbol;
               } else {
-                // Universal dynamic fallback: if not on Yahoo (e.g. mutual fund categorized under stocks),
-                // resolve via AMFI!
-                const mf = await getOrFetchMfNavWithCache(ctx, task.name, task.notes, {
+                const stk = await getOrFetchStockPriceWithCache(ctx, task.name, {
                   force: args.force,
-                  knownSchemeCode: resolvedSchemeCode,
+                  notes: task.notes,
                   knownIsin: resolvedIsin,
+                  knownTicker: resolvedTicker,
                 });
-                if (mf && mf.nav > 0) {
-                  livePrice = mf.nav;
-                  prevClose = mf.prevNav;
-                  if (mf.schemeCode && !resolvedSchemeCode) resolvedSchemeCode = mf.schemeCode;
-                  if (mf.isin && !resolvedIsin) resolvedIsin = mf.isin;
+                if (stk && stk.price > 0) {
+                  livePrice = stk.price;
+                  prevClose = stk.prevClose;
+                  if (stk.symbol) resolvedTicker = stk.symbol;
+                  if (stk.isin && !resolvedIsin) resolvedIsin = stk.isin;
+                } else {
+                  // Universal dynamic fallback: if not on Yahoo (e.g. mutual fund categorized under stocks),
+                  // resolve via AMFI!
+                  const mf = await getOrFetchMfNavWithCache(ctx, task.name, task.notes, {
+                    force: args.force,
+                    knownSchemeCode: resolvedSchemeCode,
+                    knownIsin: resolvedIsin,
+                  });
+                  if (mf && mf.nav > 0) {
+                    livePrice = mf.nav;
+                    prevClose = mf.prevNav;
+                    if (mf.schemeCode && !resolvedSchemeCode) resolvedSchemeCode = mf.schemeCode;
+                    if (mf.isin && !resolvedIsin) resolvedIsin = mf.isin;
+                  }
                 }
               }
             }
@@ -7362,21 +7454,22 @@ export const internalSyncMarketClose325Job = internalAction({
             inv.assetType !== "other"
         );
 
-        for (const inv of active.slice(0, 6)) {
-          if (inv.assetType === "stocks" || inv.assetType === "gold") {
-            const cached: any = await ctx.runQuery(internal.investments.internalGetCachedStockPrice, {
-              symbol: inv.ticker,
-              isin: inv.isin,
-              searchKey: normalizeStockSearchKey(inv.name),
-            });
-            if (cached?.price) {
-              const live = await fetchStockQuote(inv.name, inv.notes, inv.isin, inv.ticker);
-              if (live && live.price > 0) {
-                const diff = Math.abs(live.price - cached.price);
-                if (diff > 0.05) {
-                  pricesMoved = true;
-                  break;
-                }
+        const equityHoldings = active.filter(
+          (inv) => inv.assetType === "stocks" || inv.assetType === "gold"
+        );
+        for (const inv of equityHoldings.slice(0, 6)) {
+          const cached: any = await ctx.runQuery(internal.investments.internalGetCachedStockPrice, {
+            symbol: inv.ticker,
+            isin: inv.isin,
+            searchKey: normalizeStockSearchKey(inv.name),
+          });
+          if (cached?.price) {
+            const live = await fetchStockQuote(inv.name, inv.notes, inv.isin, inv.ticker);
+            if (live && live.price > 0) {
+              const diff = Math.abs(live.price - cached.price);
+              if (diff > 0.05) {
+                pricesMoved = true;
+                break;
               }
             }
           }
@@ -8102,6 +8195,69 @@ export const getPortfolioHistory = action({
       liveMatchedCount,
       totalCount: investments.length,
     };
+  },
+});
+
+/**
+ * Intraday Indian Stocks, ETFs & Gold Cron (Mon-Fri, 09:15 AM - 03:30 PM IST):
+ * Immediately skips outside NSE/BSE trading hours or on public holidays with zero API calls.
+ */
+export const internalSyncIntradayStocksJob = internalAction({
+  args: {},
+  handler: async (ctx) => {
+    await ensureIndianHolidaysLoaded();
+    const marketStatus = getIndianMarketStatus();
+    if (!marketStatus.isOpen) {
+      return { skipped: true, reason: marketStatus.reason };
+    }
+
+    const res = await runSyncLiveMarketPrices(ctx, {
+      force: false,
+      assetTypes: ["stocks", "gold"],
+    });
+    try {
+      await ctx.runAction(internal.investments.internalGetMarketIndices, { force: false });
+    } catch {}
+    return { success: true, updated: res.count || 0 };
+  },
+});
+
+/**
+ * Periodic Global Equity & 24/7 Crypto Cron:
+ * Only runs network calls if users actually hold crypto or non-Indian global equities.
+ */
+export const internalSyncGlobalAndCryptoJob = internalAction({
+  args: {},
+  handler: async (ctx) => {
+    const allInvestments: any[] = await ctx.runQuery(
+      internal.investments.internalListInvestments,
+      {}
+    );
+    const targetIds: Id<"investments">[] = [];
+    for (const inv of allInvestments || []) {
+      const isInvested =
+        (inv.investedAmount && inv.investedAmount > 0) ||
+        (inv.units && inv.units > 0) ||
+        (inv.currentValue && inv.currentValue > 0);
+      if (!isInvested) continue;
+
+      if (
+        inv.assetType === "crypto" ||
+        (inv.assetType === "stocks" && isGlobalEquityInstrument(inv.name, inv.ticker, inv.isin))
+      ) {
+        targetIds.push(inv._id);
+      }
+    }
+
+    if (targetIds.length === 0) {
+      return { skipped: true, reason: "No global equity or crypto holdings" };
+    }
+
+    const res = await runSyncLiveMarketPrices(ctx, {
+      investmentIds: targetIds,
+      force: false,
+    });
+    return { success: true, updated: res.count || 0 };
   },
 });
 
