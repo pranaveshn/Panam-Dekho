@@ -1806,76 +1806,8 @@ function roundInrCryptoPrice(val: number): number {
 // High-Accuracy Crypto Price Engine
 // ──────────────────────────────────────────
 
-const STATIC_CRYPTO_MAP: Record<string, { symbol: string; coinId: string }> = {
-  bitcoin: { symbol: 'BTC', coinId: 'bitcoin' },
-  btc: { symbol: 'BTC', coinId: 'bitcoin' },
-  ethereum: { symbol: 'ETH', coinId: 'ethereum' },
-  eth: { symbol: 'ETH', coinId: 'ethereum' },
-  solana: { symbol: 'SOL', coinId: 'solana' },
-  sol: { symbol: 'SOL', coinId: 'solana' },
-  ripple: { symbol: 'XRP', coinId: 'ripple' },
-  xrp: { symbol: 'XRP', coinId: 'ripple' },
-  cardano: { symbol: 'ADA', coinId: 'cardano' },
-  ada: { symbol: 'ADA', coinId: 'cardano' },
-  dogecoin: { symbol: 'DOGE', coinId: 'dogecoin' },
-  doge: { symbol: 'DOGE', coinId: 'dogecoin' },
-  tether: { symbol: 'USDT', coinId: 'tether' },
-  usdt: { symbol: 'USDT', coinId: 'tether' },
-  'usd coin': { symbol: 'USDC', coinId: 'usd-coin' },
-  usdc: { symbol: 'USDC', coinId: 'usd-coin' },
-  binance: { symbol: 'BNB', coinId: 'binancecoin' },
-  'binance coin': { symbol: 'BNB', coinId: 'binancecoin' },
-  bnb: { symbol: 'BNB', coinId: 'binancecoin' },
-  polygon: { symbol: 'POL', coinId: 'polygon-ecosystem-token' },
-  matic: { symbol: 'POL', coinId: 'polygon-ecosystem-token' },
-  pol: { symbol: 'POL', coinId: 'polygon-ecosystem-token' },
-  avalanche: { symbol: 'AVAX', coinId: 'avalanche-2' },
-  avax: { symbol: 'AVAX', coinId: 'avalanche-2' },
-  polkadot: { symbol: 'DOT', coinId: 'polkadot' },
-  dot: { symbol: 'DOT', coinId: 'polkadot' },
-  chainlink: { symbol: 'LINK', coinId: 'chainlink' },
-  link: { symbol: 'LINK', coinId: 'chainlink' },
-  'shiba inu': { symbol: 'SHIB', coinId: 'shiba-inu' },
-  shib: { symbol: 'SHIB', coinId: 'shiba-inu' },
-  near: { symbol: 'NEAR', coinId: 'near' },
-  litecoin: { symbol: 'LTC', coinId: 'litecoin' },
-  ltc: { symbol: 'LTC', coinId: 'litecoin' },
-  uniswap: { symbol: 'UNI', coinId: 'uniswap' },
-  uni: { symbol: 'UNI', coinId: 'uniswap' },
-  tron: { symbol: 'TRX', coinId: 'tron' },
-  trx: { symbol: 'TRX', coinId: 'tron' },
-  cosmos: { symbol: 'ATOM', coinId: 'cosmos' },
-  atom: { symbol: 'ATOM', coinId: 'cosmos' },
-  monero: { symbol: 'XMR', coinId: 'monero' },
-  xmr: { symbol: 'XMR', coinId: 'monero' },
-  kaspa: { symbol: 'KAS', coinId: 'kaspa' },
-  kas: { symbol: 'KAS', coinId: 'kaspa' },
-  toncoin: { symbol: 'TON', coinId: 'the-open-network' },
-  ton: { symbol: 'TON', coinId: 'the-open-network' },
-  sui: { symbol: 'SUI', coinId: 'sui' },
-  pepe: { symbol: 'PEPE', coinId: 'pepe' },
-  arbitrum: { symbol: 'ARB', coinId: 'arbitrum' },
-  arb: { symbol: 'ARB', coinId: 'arbitrum' },
-  optimism: { symbol: 'OP', coinId: 'optimism' },
-  op: { symbol: 'OP', coinId: 'optimism' },
-  stellar: { symbol: 'XLM', coinId: 'stellar' },
-  xlm: { symbol: 'XLM', coinId: 'stellar' },
-  hedera: { symbol: 'HBAR', coinId: 'hedera-hashgraph' },
-  hbar: { symbol: 'HBAR', coinId: 'hedera-hashgraph' },
-  render: { symbol: 'RENDER', coinId: 'render-token' },
-  rndr: { symbol: 'RENDER', coinId: 'render-token' },
-  injective: { symbol: 'INJ', coinId: 'injective-protocol' },
-  inj: { symbol: 'INJ', coinId: 'injective-protocol' },
-  bittensor: { symbol: 'TAO', coinId: 'bittensor' },
-  tao: { symbol: 'TAO', coinId: 'bittensor' },
-  fantom: { symbol: 'FTM', coinId: 'fantom' },
-  ftm: { symbol: 'FTM', coinId: 'fantom' },
-  fetch: { symbol: 'FET', coinId: 'fetch-ai' },
-  fet: { symbol: 'FET', coinId: 'fetch-ai' },
-  aptos: { symbol: 'APT', coinId: 'aptos' },
-  apt: { symbol: 'APT', coinId: 'aptos' },
-  aave: { symbol: 'AAVE', coinId: 'aave' },
-};
+const CLIENT_CRYPTO_META_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const clientCryptoMetaCache = new Map<string, { coinId: string | null; targetSymbol: string | null; candidates: string[]; expiresAt: number }>();
 
 /**
  * Dedicated high-precision crypto price fetcher with multi-tier failover:
@@ -1918,33 +1850,12 @@ export async function fetchLiveCryptoPrice(
 async function fetchLiveCryptoPriceUncached(
   nameOrSymbol: string
 ): Promise<{ price: number; prevClose?: number; symbol?: string } | null> {
-  const COMMON_CRYPTO_TYPOS: Record<string, string> = {
-    etherimem: 'ethereum',
-    etherium: 'ethereum',
-    ethreum: 'ethereum',
-    etherum: 'ethereum',
-    bitcion: 'bitcoin',
-    btcoin: 'bitcoin',
-    bitoin: 'bitcoin',
-    solanna: 'solana',
-    solna: 'solana',
-    cardanno: 'cardano',
-    dogcoin: 'dogecoin',
-    riple: 'ripple',
-    theter: 'tether',
-    poligon: 'polygon',
-    shiba: 'shiba inu',
-  };
-
   const raw = (nameOrSymbol || '').trim().toLowerCase();
   if (!raw) return null;
 
-  // 1. Direct typo check
-  const typoResolved = COMMON_CRYPTO_TYPOS[raw] || raw;
-
-  // 2. Extract parenthetical ticker e.g. "Bitcoin (BTC)" -> "btc", strip pair/exchange suffixes
-  const parenMatch = typoResolved.match(/\(([a-z0-9]{2,12})\)/i);
-  const withoutParens = typoResolved.replace(/\([^)]*\)/g, ' ');
+  // Extract parenthetical ticker e.g. "Bitcoin (BTC)" -> "btc", strip pair/exchange suffixes
+  const parenMatch = raw.match(/\(([a-z0-9]{2,12})\)/i);
+  const withoutParens = raw.replace(/\([^)]*\)/g, ' ');
   const strippedPair = withoutParens
     .replace(/[-/](inr|usdt|usdc|usd|busd)\b/gi, '')
     .replace(/(usdt|usdc|busd)$/i, (m, _p, offset, str) => (offset >= 2 && str.length > m.length + 1 ? '' : m))
@@ -1958,7 +1869,7 @@ async function fetchLiveCryptoPriceUncached(
 
   let coinId: string | null = null;
   let targetSymbol: string | null = null;
-  const candidates: string[] = [];
+  let candidates: string[] = [];
 
   const addCandidate = (sym?: string | null) => {
     if (!sym) return;
@@ -1974,25 +1885,13 @@ async function fetchLiveCryptoPriceUncached(
     addCandidate(clean);
   }
 
-  // 3. Instant O(1) static dictionary lookup (zero network calls, 100% accurate)
-  if (STATIC_CRYPTO_MAP[raw]) {
-    targetSymbol = STATIC_CRYPTO_MAP[raw].symbol;
-    coinId = STATIC_CRYPTO_MAP[raw].coinId;
-  } else if (STATIC_CRYPTO_MAP[clean]) {
-    targetSymbol = STATIC_CRYPTO_MAP[clean].symbol;
-    coinId = STATIC_CRYPTO_MAP[clean].coinId;
-  } else {
-    const compact = clean.replace(/[^a-z0-9]/g, '');
-    if (STATIC_CRYPTO_MAP[compact]) {
-      targetSymbol = STATIC_CRYPTO_MAP[compact].symbol;
-      coinId = STATIC_CRYPTO_MAP[compact].coinId;
-    }
-  }
-
-  if (targetSymbol) {
-    addCandidate(targetSymbol);
+  const cachedMeta = clientCryptoMetaCache.get(raw);
+  if (cachedMeta && cachedMeta.expiresAt > Date.now()) {
+    coinId = cachedMeta.coinId;
+    targetSymbol = cachedMeta.targetSymbol;
+    candidates = [...cachedMeta.candidates];
   } else if (clean.length >= 2) {
-    // 4. Resolve coin ID and symbol dynamically via CoinGecko search if not in dictionary
+    // 1. Resolve coin ID and symbol dynamically via CoinGecko search
     try {
       const searchUrl = `https://api.coingecko.com/api/v3/search?query=${encodeURIComponent(clean)}`;
       const searchRes = await fetch(searchUrl, { signal: AbortSignal.timeout(3500) });
@@ -2015,23 +1914,31 @@ async function fetchLiveCryptoPriceUncached(
       }
     } catch {}
 
-    // 5. Dynamic Yahoo Search for universal crypto resolution (e.g. dogwifhat -> WIF)
-    try {
-      const quotes = await fetchYahooSearch(clean);
-      if (quotes && quotes.length > 0) {
-        const cryptoQuote = quotes.find((q: any) =>
-          q.quoteType === 'CRYPTOCURRENCY' ||
-          (q.symbol && (q.symbol.endsWith('-USD') || q.symbol.endsWith('-INR')))
-        );
-        if (cryptoQuote?.symbol) {
-          const base = cryptoQuote.symbol.replace(/-(USD|INR)$/, '').toUpperCase();
-          addCandidate(base);
-          if (!targetSymbol) targetSymbol = base;
+    // 2. Dynamic Yahoo Search fallback for universal crypto resolution
+    if (!targetSymbol) {
+      try {
+        const quotes = await fetchYahooSearch(clean);
+        if (quotes && quotes.length > 0) {
+          const cryptoQuote = quotes.find((q: any) =>
+            q.quoteType === 'CRYPTOCURRENCY' ||
+            (q.symbol && (q.symbol.endsWith('-USD') || q.symbol.endsWith('-INR')))
+          );
+          if (cryptoQuote?.symbol) {
+            const base = cryptoQuote.symbol.replace(/-(USD|INR)$/, '').toUpperCase();
+            addCandidate(base);
+            targetSymbol = base;
+          }
         }
-      }
-    } catch {}
+      } catch {}
+    }
 
     addCandidate(clean);
+    clientCryptoMetaCache.set(raw, {
+      coinId,
+      targetSymbol,
+      candidates: [...candidates],
+      expiresAt: Date.now() + CLIENT_CRYPTO_META_CACHE_TTL_MS,
+    });
   }
 
   const targets = candidates.length > 0 ? candidates.slice(0, 3) : (targetSymbol ? [targetSymbol] : [clean.toUpperCase()]);

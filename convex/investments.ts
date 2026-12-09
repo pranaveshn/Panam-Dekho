@@ -1876,94 +1876,8 @@ async function fetchStockQuote(
 // High-Accuracy Crypto Price Engine
 // ──────────────────────────────────────────
 
-const STATIC_CRYPTO_MAP: Record<string, { symbol: string; coinId: string }> = {
-  bitcoin: { symbol: 'BTC', coinId: 'bitcoin' },
-  btc: { symbol: 'BTC', coinId: 'bitcoin' },
-  ethereum: { symbol: 'ETH', coinId: 'ethereum' },
-  eth: { symbol: 'ETH', coinId: 'ethereum' },
-  solana: { symbol: 'SOL', coinId: 'solana' },
-  sol: { symbol: 'SOL', coinId: 'solana' },
-  ripple: { symbol: 'XRP', coinId: 'ripple' },
-  xrp: { symbol: 'XRP', coinId: 'ripple' },
-  cardano: { symbol: 'ADA', coinId: 'cardano' },
-  ada: { symbol: 'ADA', coinId: 'cardano' },
-  dogecoin: { symbol: 'DOGE', coinId: 'dogecoin' },
-  doge: { symbol: 'DOGE', coinId: 'dogecoin' },
-  tether: { symbol: 'USDT', coinId: 'tether' },
-  usdt: { symbol: 'USDT', coinId: 'tether' },
-  'usd coin': { symbol: 'USDC', coinId: 'usd-coin' },
-  usdc: { symbol: 'USDC', coinId: 'usd-coin' },
-  binance: { symbol: 'BNB', coinId: 'binancecoin' },
-  'binance coin': { symbol: 'BNB', coinId: 'binancecoin' },
-  bnb: { symbol: 'BNB', coinId: 'binancecoin' },
-  polygon: { symbol: 'POL', coinId: 'polygon-ecosystem-token' },
-  matic: { symbol: 'POL', coinId: 'polygon-ecosystem-token' },
-  pol: { symbol: 'POL', coinId: 'polygon-ecosystem-token' },
-  avalanche: { symbol: 'AVAX', coinId: 'avalanche-2' },
-  avax: { symbol: 'AVAX', coinId: 'avalanche-2' },
-  polkadot: { symbol: 'DOT', coinId: 'polkadot' },
-  dot: { symbol: 'DOT', coinId: 'polkadot' },
-  chainlink: { symbol: 'LINK', coinId: 'chainlink' },
-  link: { symbol: 'LINK', coinId: 'chainlink' },
-  'shiba inu': { symbol: 'SHIB', coinId: 'shiba-inu' },
-  shib: { symbol: 'SHIB', coinId: 'shiba-inu' },
-  near: { symbol: 'NEAR', coinId: 'near' },
-  litecoin: { symbol: 'LTC', coinId: 'litecoin' },
-  ltc: { symbol: 'LTC', coinId: 'litecoin' },
-  uniswap: { symbol: 'UNI', coinId: 'uniswap' },
-  uni: { symbol: 'UNI', coinId: 'uniswap' },
-  tron: { symbol: 'TRX', coinId: 'tron' },
-  trx: { symbol: 'TRX', coinId: 'tron' },
-  cosmos: { symbol: 'ATOM', coinId: 'cosmos' },
-  atom: { symbol: 'ATOM', coinId: 'cosmos' },
-  monero: { symbol: 'XMR', coinId: 'monero' },
-  xmr: { symbol: 'XMR', coinId: 'monero' },
-  kaspa: { symbol: 'KAS', coinId: 'kaspa' },
-  kas: { symbol: 'KAS', coinId: 'kaspa' },
-  toncoin: { symbol: 'TON', coinId: 'the-open-network' },
-  ton: { symbol: 'TON', coinId: 'the-open-network' },
-  sui: { symbol: 'SUI', coinId: 'sui' },
-  pepe: { symbol: 'PEPE', coinId: 'pepe' },
-  arbitrum: { symbol: 'ARB', coinId: 'arbitrum' },
-  arb: { symbol: 'ARB', coinId: 'arbitrum' },
-  optimism: { symbol: 'OP', coinId: 'optimism' },
-  op: { symbol: 'OP', coinId: 'optimism' },
-  stellar: { symbol: 'XLM', coinId: 'stellar' },
-  xlm: { symbol: 'XLM', coinId: 'stellar' },
-  hedera: { symbol: 'HBAR', coinId: 'hedera-hashgraph' },
-  hbar: { symbol: 'HBAR', coinId: 'hedera-hashgraph' },
-  render: { symbol: 'RENDER', coinId: 'render-token' },
-  rndr: { symbol: 'RENDER', coinId: 'render-token' },
-  injective: { symbol: 'INJ', coinId: 'injective-protocol' },
-  inj: { symbol: 'INJ', coinId: 'injective-protocol' },
-  bittensor: { symbol: 'TAO', coinId: 'bittensor' },
-  tao: { symbol: 'TAO', coinId: 'bittensor' },
-  fantom: { symbol: 'FTM', coinId: 'fantom' },
-  ftm: { symbol: 'FTM', coinId: 'fantom' },
-  fetch: { symbol: 'FET', coinId: 'fetch-ai' },
-  fet: { symbol: 'FET', coinId: 'fetch-ai' },
-  aptos: { symbol: 'APT', coinId: 'aptos' },
-  apt: { symbol: 'APT', coinId: 'aptos' },
-  aave: { symbol: 'AAVE', coinId: 'aave' },
-};
-
-const COMMON_CRYPTO_TYPOS: Record<string, string> = {
-  etherimem: 'ethereum',
-  etherium: 'ethereum',
-  ethreum: 'ethereum',
-  etherum: 'ethereum',
-  bitcion: 'bitcoin',
-  btcoin: 'bitcoin',
-  bitoin: 'bitcoin',
-  solanna: 'solana',
-  solna: 'solana',
-  cardanno: 'cardano',
-  dogcoin: 'dogecoin',
-  riple: 'ripple',
-  theter: 'tether',
-  poligon: 'polygon',
-  shiba: 'shiba inu',
-};
+const CRYPTO_META_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const cryptoMetaCache = new Map<string, { coinId: string | null; symbol: string | null; candidates: string[]; expiresAt: number }>();
 
 function roundInrCryptoPrice(val: number): number {
   if (!Number.isFinite(val) || val <= 0) return 0;
@@ -1979,19 +1893,20 @@ async function resolveCryptoMeta(
   if (!nameOrTicker && !knownTicker) return { coinId: null, symbol: null, candidates: [] };
 
   const raw = (nameOrTicker || knownTicker || '').trim().toLowerCase();
+  const cacheKey = `${raw}|${(knownTicker || '').trim().toUpperCase()}`;
+  const cached = cryptoMetaCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { coinId: cached.coinId, symbol: cached.symbol, candidates: [...cached.candidates] };
+  }
 
-  // 1. Direct typo check
-  const typoResolved = COMMON_CRYPTO_TYPOS[raw] || raw;
-
-  // 2. Extract parenthetical ticker e.g. "Bitcoin (BTC)" -> "btc", strip pair/exchange suffixes
-  const parenMatch = typoResolved.match(/\(([a-z0-9]{2,12})\)/i);
-  const withoutParens = typoResolved.replace(/\([^)]*\)/g, ' ');
+  // Extract parenthetical ticker e.g. "Bitcoin (BTC)" -> "btc", strip pair/exchange suffixes
+  const parenMatch = raw.match(/\(([a-z0-9]{2,12})\)/i);
+  const withoutParens = raw.replace(/\([^)]*\)/g, ' ');
   const strippedPair = withoutParens
     .replace(/[-/](inr|usdt|usdc|usd|busd)\b/gi, '')
     .replace(/(usdt|usdc|busd)$/i, (m, _p, offset, str) => (offset >= 2 && str.length > m.length + 1 ? '' : m))
     .replace(/\s+[-–—:]\s+(spot|coindcx|wazirx|binance|coinbase|coinswitch|mudrex|zebpay|kraken|okx).*$/i, '');
 
-  // Word-boundary cleaning (preserves tokens like 'bitcoin', 'dogecoin', 'litecoin')
   const clean = strippedPair
     .replace(/\b(coin|token|crypto|cryptocurrency|currency)\b/gi, '')
     .replace(/\s+/g, ' ')
@@ -2009,37 +1924,16 @@ async function resolveCryptoMeta(
   if (knownTicker) addSym(knownTicker);
   if (parenMatch?.[1]) addSym(parenMatch[1]);
 
-  // If user entered a bare ticker (e.g. BTC, ETH, KAS, SUI, PEPE, WIF, POPCAT, etc.)
   if (/^[a-z0-9]{2,14}$/i.test(clean)) {
     addSym(clean);
   }
 
-  // 3. Instant O(1) static dictionary lookup (fast path for top 100)
+  if (!clean || clean.length < 2) return { coinId: null, symbol: candidates[0] || null, candidates };
+
   let coinId: string | null = null;
   let resolvedSymbol: string | null = null;
 
-  if (STATIC_CRYPTO_MAP[raw]) {
-    resolvedSymbol = STATIC_CRYPTO_MAP[raw].symbol;
-    coinId = STATIC_CRYPTO_MAP[raw].coinId;
-  } else if (STATIC_CRYPTO_MAP[clean]) {
-    resolvedSymbol = STATIC_CRYPTO_MAP[clean].symbol;
-    coinId = STATIC_CRYPTO_MAP[clean].coinId;
-  } else {
-    const compact = clean.replace(/[^a-z0-9]/g, '');
-    if (STATIC_CRYPTO_MAP[compact]) {
-      resolvedSymbol = STATIC_CRYPTO_MAP[compact].symbol;
-      coinId = STATIC_CRYPTO_MAP[compact].coinId;
-    }
-  }
-
-  if (resolvedSymbol) {
-    addSym(resolvedSymbol);
-    return { coinId, symbol: resolvedSymbol, candidates };
-  }
-
-  if (!clean || clean.length < 2) return { coinId: null, symbol: candidates[0] || null, candidates };
-
-  // 4. Dynamic CoinGecko Search (covers 14,000+ active crypto tokens)
+  // 1. Dynamic CoinGecko Search (covers 14,000+ active crypto tokens)
   try {
     const searchRes = await fetch(
       `https://api.coingecko.com/api/v3/search?query=${encodeURIComponent(clean)}`,
@@ -2064,35 +1958,38 @@ async function resolveCryptoMeta(
     }
   } catch { }
 
-  // 5. Dynamic Yahoo Finance Search (universal resolution for any global crypto token)
-  // Resolves full names like "dogwifhat", "decentraland", "thorchain", "vechain" -> "WIF", "MANA", "RUNE", "VET"
-  try {
-    const ySearchRes = await fetch(
-      `https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(clean)}&quotesCount=6`,
-      { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(3500) }
-    );
-    if (ySearchRes.ok) {
-      const yData: any = await ySearchRes.json();
-      const quotes = yData?.quotes || [];
-      const cryptoQuote = quotes.find((q: any) =>
-        q.quoteType === 'CRYPTOCURRENCY' ||
-        (q.symbol && (q.symbol.endsWith('-USD') || q.symbol.endsWith('-INR')))
+  // 2. Dynamic Yahoo Finance Search fallback for crypto pairs
+  if (!resolvedSymbol) {
+    try {
+      const ySearchRes = await fetch(
+        `https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(clean)}&quotesCount=6`,
+        { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(3500) }
       );
-      if (cryptoQuote?.symbol) {
-        const base = cryptoQuote.symbol.replace(/-(USD|INR)$/, '').toUpperCase();
-        addSym(base);
-        if (!resolvedSymbol) resolvedSymbol = base;
+      if (ySearchRes.ok) {
+        const yData: any = await ySearchRes.json();
+        const quotes = yData?.quotes || [];
+        const cryptoQuote = quotes.find((q: any) =>
+          q.quoteType === 'CRYPTOCURRENCY' ||
+          (q.symbol && (q.symbol.endsWith('-USD') || q.symbol.endsWith('-INR')))
+        );
+        if (cryptoQuote?.symbol) {
+          const base = cryptoQuote.symbol.replace(/-(USD|INR)$/, '').toUpperCase();
+          addSym(base);
+          resolvedSymbol = base;
+        }
       }
-    }
-  } catch { }
+    } catch { }
+  }
 
   addSym(clean);
 
-  return {
+  const result = {
     coinId,
     symbol: resolvedSymbol || candidates[0] || clean.toUpperCase(),
     candidates,
   };
+  cryptoMetaCache.set(cacheKey, { ...result, expiresAt: Date.now() + CRYPTO_META_CACHE_TTL_MS });
+  return result;
 }
 
 let lastKnownLiveUsdInrRate: number | null = null;
@@ -7911,30 +7808,13 @@ function findClosestPriorPrice(series: HistoricalPricePoint[], targetTs: number)
   return series[bestIdx].price;
 }
 
-function extractCryptoTicker(inv: { ticker?: string; name: string }): string | null {
+async function extractCryptoTicker(inv: { ticker?: string; name: string }): Promise<string | null> {
   if (inv.ticker) {
     const clean = inv.ticker.trim().toUpperCase().replace(/-(INR|USD|USDT)$/i, "");
     if (/^[A-Z0-9]{2,10}$/.test(clean)) return clean;
   }
-  const upper = inv.name.toUpperCase();
-  const known: Record<string, string> = {
-    BITCOIN: "BTC", BTC: "BTC",
-    ETHEREUM: "ETH", ETH: "ETH",
-    SOLANA: "SOL", SOL: "SOL",
-    RIPPLE: "XRP", XRP: "XRP",
-    DOGECOIN: "DOGE", DOGE: "DOGE",
-    CARDANO: "ADA", ADA: "ADA",
-    POLYGON: "MATIC", MATIC: "MATIC",
-    POLKADOT: "DOT", DOT: "DOT",
-    LITECOIN: "LTC", LTC: "LTC",
-    BINANCE: "BNB", BNB: "BNB",
-    AVALANCHE: "AVAX", AVAX: "AVAX",
-    CHAINLINK: "LINK", LINK: "LINK",
-  };
-  for (const [k, v] of Object.entries(known)) {
-    if (upper.includes(k)) return v;
-  }
-  return null;
+  const meta = await resolveCryptoMeta(inv.name, inv.ticker);
+  return meta.symbol || null;
 }
 
 async function fetchYahoo1YSeriesWithCurrency(symbol: string): Promise<{ points: HistoricalPricePoint[]; currency?: string }> {
@@ -8021,6 +7901,7 @@ export const getPortfolioHistory = action({
     const mfCodes = new Set<number>();
     const stockTickers = new Set<string>();
     const cryptoSymbols = new Set<string>();
+    const cryptoSymByInvId = new Map<string, string>();
 
     for (const inv of investments) {
       if (!inv.units || inv.units <= 0) continue;
@@ -8029,8 +7910,11 @@ export const getPortfolioHistory = action({
       } else if (inv.ticker && (inv.assetType === "stocks" || inv.assetType === "gold")) {
         stockTickers.add(inv.ticker);
       } else if (inv.assetType === "crypto") {
-        const sym = extractCryptoTicker(inv);
-        if (sym) cryptoSymbols.add(sym);
+        const sym = await extractCryptoTicker(inv);
+        if (sym) {
+          cryptoSymbols.add(sym);
+          cryptoSymByInvId.set(String(inv._id), sym);
+        }
       }
     }
 
@@ -8116,7 +8000,7 @@ export const getPortfolioHistory = action({
       if (inv.schemeCode && mfSeriesMap.has(inv.schemeCode)) liveMatchedCount++;
       else if (inv.ticker && stockSeriesMap.has(inv.ticker)) liveMatchedCount++;
       else if (inv.assetType === "crypto") {
-        const sym = extractCryptoTicker(inv);
+        const sym = cryptoSymByInvId.get(String(inv._id));
         if (sym && cryptoSeriesMap.has(sym)) liveMatchedCount++;
       }
     }
@@ -8159,7 +8043,7 @@ export const getPortfolioHistory = action({
           } else if (inv.ticker && stockSeriesMap.has(inv.ticker)) {
             histPrice = findClosestPriorPrice(stockSeriesMap.get(inv.ticker)!, monthTs);
           } else if (inv.assetType === "crypto") {
-            const sym = extractCryptoTicker(inv);
+            const sym = cryptoSymByInvId.get(String(inv._id));
             if (sym && cryptoSeriesMap.has(sym)) {
               histPrice = findClosestPriorPrice(cryptoSeriesMap.get(sym)!, monthTs);
             }
