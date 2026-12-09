@@ -177,5 +177,16 @@ crons.cron(
   internal.investments.internalSyncDailyMarketCalendarsJob
 );
 
+/**
+ * Daily Unused Searched Asset Cache Cleanup (11:59 PM IST = 18:29 UTC):
+ * Removes unused mfNavCache & stockPriceCache entries not linked to any user investment
+ * (with a 1-hour grace window for active searches) without touching the investments table.
+ */
+crons.cron(
+  "daily-unused-asset-cache-cleanup-2359-ist",
+  "29 18 * * *",
+  internal.investments.internalPurgeUnusedAssetCachesJob
+);
+
 export default crons;
 

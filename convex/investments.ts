@@ -5562,6 +5562,92 @@ export const internalPurgeStaleStockCache = internalMutation({
 });
 
 /**
+ * Daily 11:59 PM IST Unused Asset Cache Cleanup:
+ * Removes mfNavCache and stockPriceCache rows that are not referenced by any user's
+ * investments (e.g. assets only searched in the Add Investment modal), keeping a 1-hour
+ * grace window for active searches and preserving all system/index/calendar markers.
+ */
+export const internalPurgeUnusedAssetCachesJob = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const now = Date.now();
+    const graceCutoff = now - 60 * 60 * 1000; // 1-hour grace window
+    const markerCutoff = now - 3 * 24 * 60 * 60 * 1000; // prune old daily date markers after 3 days
+
+    const allInvestments = await ctx.db.query("investments").collect();
+
+    const activeMfIsins = new Set<string>();
+    const activeMfCodes = new Set<number>();
+    const activeMfKeys = new Set<string>();
+
+    const activeStockIsins = new Set<string>();
+    const activeStockSymbols = new Set<string>();
+    const activeStockKeys = new Set<string>();
+
+    for (const inv of allInvestments) {
+      const combined = `${inv.name} ${inv.notes || ""}`;
+      if (inv.assetType === "mutual_fund") {
+        const isin = inv.isin || extractSecurityIsin(combined);
+        if (isin) activeMfIsins.add(isin.trim().toUpperCase());
+        if (inv.schemeCode && inv.schemeCode > 0) activeMfCodes.add(inv.schemeCode);
+        const key = normalizeMfSearchKey(inv.name);
+        if (key) activeMfKeys.add(key);
+      } else {
+        const isin = inv.isin || extractStockIsin(combined) || extractSecurityIsin(combined);
+        if (isin) activeStockIsins.add(isin.trim().toUpperCase());
+        if (inv.ticker) activeStockSymbols.add(inv.ticker.trim().toUpperCase());
+        const key = normalizeStockSearchKey(inv.name);
+        if (key) activeStockKeys.add(key);
+      }
+    }
+
+    let purgedMf = 0;
+    const allMfCache = await ctx.db.query("mfNavCache").collect();
+    for (const row of allMfCache) {
+      if (row.lastFetchedAt >= graceCutoff) continue;
+      const inUse =
+        (row.isin && activeMfIsins.has(row.isin.trim().toUpperCase())) ||
+        (row.schemeCode > 0 && activeMfCodes.has(row.schemeCode)) ||
+        (row.searchKey && activeMfKeys.has(row.searchKey));
+      if (!inUse) {
+        await ctx.db.delete(row._id);
+        purgedMf++;
+      }
+    }
+
+    let purgedStock = 0;
+    const allStockCache = await ctx.db.query("stockPriceCache").collect();
+    for (const row of allStockCache) {
+      const isSentinel = row.searchKey?.startsWith("__") || row.symbol?.startsWith("__");
+      if (isSentinel) {
+        // Prune expired daily date-scoped markers (>3 days old) while keeping __benchmark_index_* and __market_cal_india__
+        const isDateScopedMarker =
+          row.searchKey.startsWith("__holiday_pause_") ||
+          row.searchKey.startsWith("__market_cal_global_") ||
+          row.searchKey.startsWith("__market_close_") ||
+          row.searchKey.startsWith("__mf_midday_");
+        if (isDateScopedMarker && row.lastFetchedAt < markerCutoff) {
+          await ctx.db.delete(row._id);
+          purgedStock++;
+        }
+        continue;
+      }
+      if (row.lastFetchedAt >= graceCutoff) continue;
+      const inUse =
+        (row.isin && activeStockIsins.has(row.isin.trim().toUpperCase())) ||
+        (row.symbol && activeStockSymbols.has(row.symbol.trim().toUpperCase())) ||
+        (row.searchKey && activeStockKeys.has(row.searchKey));
+      if (!inUse) {
+        await ctx.db.delete(row._id);
+        purgedStock++;
+      }
+    }
+
+    return { purgedMf, purgedStock, activeInvestments: allInvestments.length };
+  },
+});
+
+/**
  * Primary Stock & Equity Price Gateway:
  * - When Indian stock market is OPEN (09:15 - 15:30 IST Mon-Fri):
  *   - Cache TTL is strictly 35 seconds (35,000 ms) to maintain accuracy and prevent API rate limiting.
