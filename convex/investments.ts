@@ -5623,7 +5623,7 @@ export const internalPurgeUnusedAssetCachesJob = internalMutation({
         let inUse =
           (row.isin && activeMfIsins.has(row.isin.trim().toUpperCase())) ||
           (row.schemeCode > 0 && activeMfCodes.has(row.schemeCode)) ||
-          (row.searchKey && activeMfKeys.has(row.searchKey));
+          (!row.isin && row.searchKey && activeMfKeys.has(row.searchKey));
         if (!inUse && row.schemeCode > 0) {
           inUse = Boolean(
             await ctx.db
@@ -5682,7 +5682,7 @@ export const internalPurgeUnusedAssetCachesJob = internalMutation({
       let inUse =
         (row.isin && activeStockIsins.has(row.isin.trim().toUpperCase())) ||
         (row.symbol && activeStockSymbols.has(row.symbol.trim().toUpperCase())) ||
-        (row.searchKey && activeStockKeys.has(row.searchKey));
+        (!row.isin && row.searchKey && activeStockKeys.has(row.searchKey));
       if (!inUse && row.isin) {
         inUse = Boolean(
           await ctx.db
