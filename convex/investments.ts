@@ -4158,18 +4158,55 @@ async function fetchYahooTradingSession(
     },
   ]);
   const reg = res?.data?.chart?.result?.[0]?.meta?.currentTradingPeriod?.regular;
-  if (!reg?.start || !reg?.end) return { ok: false };
-  const startZp = getZonedDateParts(new Date(reg.start * 1000), timeZone);
-  const endZp = getZonedDateParts(new Date(reg.end * 1000), timeZone);
-  const actualDuration = endZp.minutes - startZp.minutes;
-  const isEarlyClose = actualDuration > 0 && actualDuration <= normalDurationMin - 30;
-  return {
-    ok: true,
-    sessionDateStr: startZp.dateStr,
-    openMin: startZp.minutes,
-    closeMin: endZp.minutes,
-    isEarlyClose,
-  };
+  if (reg?.start && reg?.end) {
+    const startZp = getZonedDateParts(new Date(reg.start * 1000), timeZone);
+    const endZp = getZonedDateParts(new Date(reg.end * 1000), timeZone);
+    const actualDuration = endZp.minutes - startZp.minutes;
+    const isEarlyClose = actualDuration > 0 && actualDuration <= normalDurationMin - 30;
+    return {
+      ok: true,
+      sessionDateStr: startZp.dateStr,
+      openMin: startZp.minutes,
+      closeMin: endZp.minutes,
+      isEarlyClose,
+    };
+  }
+
+  // 4th exchange-level fallback: Yahoo Finance v7/finance/quote (cookie+crumb)
+  try {
+    const session = await getYahooSession();
+    if (session) {
+      const qRes = await fetchJsonWithEndpointFallback<any>([
+        {
+          key: "yahoo_quote_v7_q2",
+          url: `https://query2.finance.yahoo.com/v7/finance/quote?symbols=${encoded}&crumb=${encodeURIComponent(session.crumb)}`,
+          headers: { ...STANDARD_HEADERS, cookie: session.cookie },
+          timeoutMs: 4500,
+        },
+        {
+          key: "yahoo_quote_v7_q1",
+          url: `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${encoded}&crumb=${encodeURIComponent(session.crumb)}`,
+          headers: { ...STANDARD_HEADERS, cookie: session.cookie },
+          timeoutMs: 4500,
+        },
+      ]);
+      const item = qRes?.data?.quoteResponse?.result?.[0];
+      if (item && typeof item.regularMarketTime === "number" && item.regularMarketTime > 0) {
+        const mktZp = getZonedDateParts(new Date(item.regularMarketTime * 1000), timeZone);
+        const nowZp = getZonedDateParts(new Date(), timeZone);
+        const isActiveState =
+          item.marketState === "REGULAR" ||
+          item.marketState === "PRE" ||
+          item.marketState === "POST" ||
+          item.marketState === "POSTPOST";
+        return {
+          ok: true,
+          sessionDateStr: isActiveState ? nowZp.dateStr : mktZp.dateStr,
+        };
+      }
+    }
+  } catch {}
+  return { ok: false };
 }
 
 /**
