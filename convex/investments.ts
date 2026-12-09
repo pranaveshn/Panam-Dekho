@@ -3789,20 +3789,22 @@ const HOLIDAY_CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 
 // Indian NSE/BSE trading holidays dynamically loaded from Upstox public API
 let indianHolidayCache: { dates: Set<string>; year: number; fetchedAt: number } | null = null;
+// Special weekend trading sessions (e.g. Muhurat Trading, Budget Day) detected via ^NSEI
+const indianSpecialOpenDates = new Set<string>();
 
 /**
  * Dynamically fetches official NSE/BSE trading holidays for the current year from Upstox's public API.
  * Zero hardcoded holiday dates.
  */
-export async function ensureIndianHolidaysLoaded(): Promise<Set<string>> {
+export async function ensureIndianHolidaysLoaded(forceRefresh = false): Promise<Set<string>> {
   const now = Date.now();
   const istYear = Number(new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric" }).format(now));
-  if (indianHolidayCache && indianHolidayCache.year === istYear && now - indianHolidayCache.fetchedAt < HOLIDAY_CACHE_TTL_MS) {
+  if (!forceRefresh && indianHolidayCache && indianHolidayCache.year === istYear && now - indianHolidayCache.fetchedAt < HOLIDAY_CACHE_TTL_MS) {
     return indianHolidayCache.dates;
   }
   try {
     const res = await fetch("https://api.upstox.com/v2/market/holidays", {
-      headers: { Accept: "application/json" },
+      headers: { Accept: "application/json", "User-Agent": DESKTOP_USER_AGENT },
       signal: AbortSignal.timeout(4000),
     });
     if (res.ok) {
@@ -3851,8 +3853,17 @@ export async function ensureIndianHolidaysLoaded(): Promise<Set<string>> {
   return indianHolidayCache?.dates ?? new Set<string>();
 }
 
-// Global public holidays dynamically loaded from Nager.Date public API
+// Global public holidays dynamically loaded from Nager.Date public API (secondary / lookahead)
 const globalHolidayCache = new Map<string, { dates: Set<string>; fetchedAt: number }>();
+
+// Primary per-day exchange session cache (Yahoo Finance currentTradingPeriod + Nager fallback)
+interface DailyExchangeSession {
+  isHoliday: boolean;
+  isOpenSession: boolean;
+  earlyCloseMin?: number;
+  fetchedAt: number;
+}
+const globalDailySessionCache = new Map<string, DailyExchangeSession>();
 
 export async function ensureCountryHolidaysLoaded(countryCode: string, year: number): Promise<Set<string>> {
   const cacheKey = `${countryCode.toUpperCase()}_${year}`;
@@ -3961,7 +3972,51 @@ const GLOBAL_EXCHANGE_SCHEDULES: Record<string, ExchangeSchedule> = {
   CA: { timeZone: "Africa/Cairo", openMin: 600, closeMin: 870, countryCode: "EG", tradingDays: [0, 1, 2, 3, 4] },
   AD: { timeZone: "Asia/Dubai", openMin: 600, closeMin: 900, countryCode: "AE" },
   AE: { timeZone: "Asia/Dubai", openMin: 600, closeMin: 900, countryCode: "AE" },
-  TA: { timeZone: "Asia/Jerusalem", openMin: 599, closeMin: 1045, fridayCloseMin: 830, countryCode: "IL" },
+  TA: { timeZone: "Asia/Jerusalem", openMin: 599, closeMin: 1045, tradingDays: [0, 1, 2, 3, 4], countryCode: "IL" },
+};
+
+const COUNTRY_BENCHMARK_TICKERS: Record<string, string> = {
+  US: "^GSPC",
+  GB: "^FTSE",
+  IE: "^ISEQ",
+  PT: "PSI20.LS",
+  DE: "^GDAXI",
+  FR: "^FCHI",
+  NL: "^AEX",
+  BE: "^BFX",
+  IT: "FTSEMIB.MI",
+  ES: "^IBEX",
+  AT: "^ATX",
+  CH: "^SSMI",
+  SE: "^OMX",
+  NO: "OSEBX.OL",
+  DK: "^OMXC25",
+  FI: "^OMXH25",
+  PL: "WIG20.WA",
+  TR: "XU100.IS",
+  JP: "^N225",
+  HK: "^HSI",
+  CN: "000001.SS",
+  KR: "^KS11",
+  TW: "^TWII",
+  SG: "^STI",
+  ID: "^JKSE",
+  MY: "^KLSE",
+  TH: "^SET.BK",
+  PH: "PSEI.PS",
+  VN: "^VNINDEX",
+  CA: "^GSPTSE",
+  MX: "^MXX",
+  BR: "^BVSP",
+  CL: "^IPSA",
+  AR: "^MERV",
+  AU: "^AXJO",
+  NZ: "^NZ50",
+  ZA: "^JN0U.JO",
+  SA: "^TASI.SR",
+  EG: "^CASE30",
+  AE: "DFMGI.AE",
+  IL: "^TA125.TA",
 };
 
 const US_DEFAULT_EXCHANGE_SCHEDULE: ExchangeSchedule = {
@@ -4032,18 +4087,174 @@ function getEffectiveExchangeCloseMin(sched: ExchangeSchedule, dayOfWeek: number
   return dayOfWeek === 5 && sched.fridayCloseMin !== undefined ? sched.fridayCloseMin : sched.closeMin;
 }
 
-async function getGlobalMarketStatusAndCloseMs(symbolOrTicker?: string): Promise<{ isOpen: boolean; latestCloseTimeMs: number }> {
+/**
+ * Queries Yahoo Finance chart metadata (range=1d&interval=1d) for a single exchange benchmark ticker
+ * to detect true exchange trading sessions, non-bank holidays (e.g. Good Friday), weekend special sessions,
+ * and early closes (e.g. half-days where regular.end - regular.start is shorter than normal).
+ */
+async function fetchYahooTradingSession(
+  benchmarkTicker: string,
+  timeZone: string,
+  normalDurationMin: number
+): Promise<{ ok: boolean; sessionDateStr?: string; openMin?: number; closeMin?: number; isEarlyClose?: boolean }> {
+  try {
+    const res = await fetch(
+      `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(benchmarkTicker)}?range=1d&interval=1d`,
+      {
+        headers: { "User-Agent": DESKTOP_USER_AGENT, Accept: "application/json" },
+        signal: AbortSignal.timeout(4500),
+      }
+    );
+    if (!res.ok) return { ok: false };
+    const json: any = await res.json();
+    const reg = json?.chart?.result?.[0]?.meta?.currentTradingPeriod?.regular;
+    if (!reg?.start || !reg?.end) return { ok: false };
+    const startZp = getZonedDateParts(new Date(reg.start * 1000), timeZone);
+    const endZp = getZonedDateParts(new Date(reg.end * 1000), timeZone);
+    const actualDuration = endZp.minutes - startZp.minutes;
+    const isEarlyClose = actualDuration > 0 && actualDuration <= normalDurationMin - 30;
+    return {
+      ok: true,
+      sessionDateStr: startZp.dateStr,
+      openMin: startZp.minutes,
+      closeMin: endZp.minutes,
+      isEarlyClose,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * Hydrates Indian holiday & special-session state from Convex DB (`__market_cal_india__`)
+ * on cold starts, falling back to Upstox/NSE API if not yet cached today.
+ */
+async function hydrateIndianCalendar(ctx: any): Promise<Set<string>> {
+  const now = Date.now();
+  const istYear = Number(new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric" }).format(now));
+  if (indianHolidayCache && indianHolidayCache.year === istYear && now - indianHolidayCache.fetchedAt < HOLIDAY_CACHE_TTL_MS) {
+    return indianHolidayCache.dates;
+  }
+  if (ctx) {
+    try {
+      const dbRow: any = await ctx.runQuery(internal.investments.internalGetCachedStockPrice, {
+        searchKey: "__market_cal_india__",
+      });
+      if (dbRow?.name && dbRow.lastFetchedAt && now - dbRow.lastFetchedAt < HOLIDAY_CACHE_TTL_MS) {
+        const parsed = JSON.parse(dbRow.name);
+        if (parsed?.year === istYear && Array.isArray(parsed?.dates)) {
+          indianHolidayCache = { dates: new Set<string>(parsed.dates), year: istYear, fetchedAt: dbRow.lastFetchedAt };
+          if (Array.isArray(parsed.specialOpenDates)) {
+            for (const d of parsed.specialOpenDates) indianSpecialOpenDates.add(String(d));
+          }
+          return indianHolidayCache.dates;
+        }
+      }
+    } catch {}
+  }
+  return await ensureIndianHolidaysLoaded(false);
+}
+
+/**
+ * Resolves a global exchange's daily session (open/holiday/earlyClose) for a given local date:
+ * 1. In-memory cache -> 2. Persisted DB cache -> 3. Yahoo Finance currentTradingPeriod -> 4. Nager.Date/OpenHolidaysAPI fallback.
+ */
+async function resolveGlobalDailySession(
+  ctx: any,
+  sched: ExchangeSchedule,
+  zp: { year: number; dayOfWeek: number; dateStr: string }
+): Promise<DailyExchangeSession> {
+  const cacheKey = `${sched.countryCode}_${zp.dateStr}`;
+  const now = Date.now();
+  const mem = globalDailySessionCache.get(cacheKey);
+  if (mem && now - mem.fetchedAt < HOLIDAY_CACHE_TTL_MS) {
+    return mem;
+  }
+
+  const dbKey = `__market_cal_global_${cacheKey}__`;
+  if (ctx) {
+    try {
+      const dbRow: any = await ctx.runQuery(internal.investments.internalGetCachedStockPrice, {
+        searchKey: dbKey,
+      });
+      if (dbRow?.name && dbRow.lastFetchedAt && now - dbRow.lastFetchedAt < HOLIDAY_CACHE_TTL_MS) {
+        const parsed = JSON.parse(dbRow.name);
+        const session: DailyExchangeSession = {
+          isHoliday: Boolean(parsed.isHoliday),
+          isOpenSession: Boolean(parsed.isOpenSession),
+          earlyCloseMin: typeof parsed.earlyCloseMin === "number" ? parsed.earlyCloseMin : undefined,
+          fetchedAt: dbRow.lastFetchedAt,
+        };
+        globalDailySessionCache.set(cacheKey, session);
+        return session;
+      }
+    } catch {}
+  }
+
+  const tradingDays = sched.tradingDays || [1, 2, 3, 4, 5];
+  const isScheduledDay = tradingDays.includes(zp.dayOfWeek);
+  const normalClose = getEffectiveExchangeCloseMin(sched, zp.dayOfWeek);
+  const normalDur = normalClose - sched.openMin;
+
+  let isHoliday = false;
+  let isOpenSession = isScheduledDay;
+  let earlyCloseMin: number | undefined;
+  let resolvedByYahoo = false;
+
+  const benchmark = COUNTRY_BENCHMARK_TICKERS[sched.countryCode];
+  if (benchmark) {
+    const ySession = await fetchYahooTradingSession(benchmark, sched.timeZone, normalDur);
+    if (ySession.ok && ySession.sessionDateStr) {
+      resolvedByYahoo = true;
+      if (ySession.sessionDateStr === zp.dateStr) {
+        isOpenSession = true;
+        isHoliday = false;
+        if (ySession.isEarlyClose && ySession.closeMin) {
+          earlyCloseMin = ySession.closeMin;
+        }
+      } else {
+        isOpenSession = false;
+        isHoliday = isScheduledDay; // Scheduled weekday but Yahoo shows no session today => exchange holiday
+      }
+    }
+  }
+
+  if (!resolvedByYahoo) {
+    const holidays = await ensureCountryHolidaysLoaded(sched.countryCode, zp.year);
+    isHoliday = holidays.has(zp.dateStr);
+    isOpenSession = isScheduledDay && !isHoliday;
+  }
+
+  const session: DailyExchangeSession = { isHoliday, isOpenSession, earlyCloseMin, fetchedAt: now };
+  globalDailySessionCache.set(cacheKey, session);
+  if (ctx) {
+    try {
+      await ctx.runMutation(internal.investments.internalUpsertStockPriceCache, {
+        symbol: "__MARKET_CALENDAR__",
+        name: JSON.stringify({ isHoliday, isOpenSession, earlyCloseMin }),
+        price: isHoliday ? 1 : 0,
+        searchKey: dbKey,
+      });
+    } catch {}
+  }
+  return session;
+}
+
+async function getGlobalMarketStatusAndCloseMs(
+  symbolOrTicker?: string,
+  ctx?: any
+): Promise<{ isOpen: boolean; isHoliday: boolean; latestCloseTimeMs: number }> {
   const sched = getGlobalExchangeSchedule(symbolOrTicker);
   const tradingDays = sched.tradingDays || [1, 2, 3, 4, 5];
   const now = new Date();
   const zp = getZonedDateParts(now, sched.timeZone);
+  const dailySession = await resolveGlobalDailySession(ctx, sched, zp);
   const holidays = await ensureCountryHolidaysLoaded(sched.countryCode, zp.year);
 
-  const isTradingDay = tradingDays.includes(zp.dayOfWeek);
-  const isHoliday = holidays.has(zp.dateStr);
-  const closeMin = getEffectiveExchangeCloseMin(sched, zp.dayOfWeek);
+  const isHoliday = dailySession.isHoliday;
+  const closeMin = dailySession.earlyCloseMin ?? getEffectiveExchangeCloseMin(sched, zp.dayOfWeek);
   const isTrading = zp.minutes >= sched.openMin && zp.minutes <= closeMin;
-  const isOpen = isTradingDay && !isHoliday && isTrading;
+  const isOpen = dailySession.isOpenSession && !isHoliday && isTrading;
 
   let probe = new Date(now);
   if (zp.minutes < closeMin) {
@@ -4053,15 +4264,17 @@ async function getGlobalMarketStatusAndCloseMs(symbolOrTicker?: string): Promise
   for (let i = 0; i < 14; i++) {
     const p = getZonedDateParts(probe, sched.timeZone);
     const pHolidays = p.year === zp.year ? holidays : await ensureCountryHolidaysLoaded(sched.countryCode, p.year);
-    if (tradingDays.includes(p.dayOfWeek) && !pHolidays.has(p.dateStr)) {
-      const pCloseMin = getEffectiveExchangeCloseMin(sched, p.dayOfWeek);
+    const pCached = globalDailySessionCache.get(`${sched.countryCode}_${p.dateStr}`);
+    const pIsOpenDay = pCached ? pCached.isOpenSession && !pCached.isHoliday : tradingDays.includes(p.dayOfWeek) && !pHolidays.has(p.dateStr);
+    if (pIsOpenDay) {
+      const pCloseMin = pCached?.earlyCloseMin ?? getEffectiveExchangeCloseMin(sched, p.dayOfWeek);
       const diffMin = pCloseMin - p.minutes;
       latestCloseTimeMs = Math.floor((probe.getTime() + diffMin * 60 * 1000) / 60000) * 60000;
       break;
     }
     probe = new Date(probe.getTime() - 24 * 60 * 60 * 1000);
   }
-  return { isOpen, latestCloseTimeMs };
+  return { isOpen, isHoliday, latestCloseTimeMs };
 }
 
 export interface IndianMarketStatus {
@@ -4091,15 +4304,16 @@ export function getIndianMarketStatus(customNow?: Date): IndianMarketStatus {
   const minutes = istDate.getUTCMinutes();
   const currentMinutes = hours * 60 + minutes;
 
-  // Friday night AMC NAV publishing window extends until 02:00 AM IST on Saturday
-  const isSaturdayEarlyMorning = dayOfWeek === 6 && currentMinutes <= 120;
-  const isWeekend = dayOfWeek === 0 || (dayOfWeek === 6 && !isSaturdayEarlyMorning);
-
   const m = String(istDate.getUTCMonth() + 1).padStart(2, "0");
   const d = String(istDate.getUTCDate()).padStart(2, "0");
   const istDateStr = `${istDate.getUTCFullYear()}-${m}-${d}`;
 
-  const isHoliday = indianHolidayCache ? indianHolidayCache.dates.has(istDateStr) : false;
+  // Friday night AMC NAV publishing window extends until 02:00 AM IST on Saturday
+  const isSaturdayEarlyMorning = dayOfWeek === 6 && currentMinutes <= 120;
+  const isSpecialWeekendOpen = indianSpecialOpenDates.has(istDateStr);
+  const isWeekend = !isSpecialWeekendOpen && (dayOfWeek === 0 || (dayOfWeek === 6 && !isSaturdayEarlyMorning));
+
+  const isHoliday = !isSpecialWeekendOpen && (indianHolidayCache ? indianHolidayCache.dates.has(istDateStr) : false);
 
   // NSE/BSE Trading Hours: 09:15 AM to 03:30 PM IST (555 to 930 minutes)
   const isTradingSession = currentMinutes >= 555 && currentMinutes <= 930;
@@ -4302,7 +4516,8 @@ async function getOrFetchMfNavWithCache(
   notes?: string,
   options?: { force?: boolean; knownSchemeCode?: number; knownIsin?: string; knownTicker?: string; statementPrice?: number }
 ): Promise<{ nav: number; date?: string; prevNav?: number; schemeName?: string; schemeCode?: number; isin?: string } | null> {
-  await ensureIndianHolidaysLoaded();
+  await hydrateIndianCalendar(ctx);
+  const indianMkt = getIndianMarketStatus();
   const cleanKey = normalizeMfSearchKey(name);
   const combined = `${name} ${notes || ''}`;
   const resolvedIsin = options?.knownIsin || (combined.match(/\b(INF[A-Z0-9]{9})\b/i)?.[1]?.toUpperCase());
@@ -4342,7 +4557,7 @@ async function getOrFetchMfNavWithCache(
   // If the cached entry's navDate is earlier than expected latest trade date, it is mathematically stale
   const isDateStale = isCachedDead || !cached?.navDate || cachedDateMs < expectedDateMs;
 
-  // 1. If not forcing refresh, cached is alive and compatible, and cached NAV date is already matching or newer than expected trade date:
+  // 1. If not forcing refresh, cached is alive and compatible, and cached NAV date matches expected latest trade date:
   if (!options?.force && cached && isCachedCompatible && !isCachedDead && cached.nav > 0 && !isDateStale) {
     let resolvedPrevNav: number | undefined = cached.prevNav;
     if ((!resolvedPrevNav || resolvedPrevNav <= 0) && cached.schemeCode > 0) {
@@ -4560,15 +4775,137 @@ export const internalListAllInvestedMfSchemes = internalQuery({
  * - During active night windows, runs at 1-hour intervals to verify and overwrite the cache DB
  *   with newly published authentic NAVs and update all users' holdings.
  */
+/**
+ * 2-Trigger Holiday Confirmation State:
+ * On a detected holiday, the first 2 triggers verify whether prices match previous close.
+ * Once 2 triggers confirm prices are unchanged, the market is paused for the rest of that day.
+ */
+async function getHolidayPauseState(ctx: any, scopeKey: string): Promise<{ count: number; isPaused: boolean; isConfirmedOpen: boolean }> {
+  try {
+    const row: any = await ctx.runQuery(internal.investments.internalGetCachedStockPrice, {
+      searchKey: `__holiday_pause_${scopeKey}__`,
+    });
+    const count = typeof row?.price === "number" ? Math.trunc(row.price) : 0;
+    return { count, isPaused: count >= 2, isConfirmedOpen: count === -1 };
+  } catch {
+    return { count: 0, isPaused: false, isConfirmedOpen: false };
+  }
+}
+
+async function recordHolidayTriggerResult(ctx: any, scopeKey: string, pricesMoved: boolean): Promise<{ count: number; isPaused: boolean; isConfirmedOpen: boolean }> {
+  const prev = await getHolidayPauseState(ctx, scopeKey);
+  if (prev.isConfirmedOpen) {
+    return prev;
+  }
+  const nextCount = pricesMoved ? -1 : Math.min(2, Math.max(0, prev.count) + 1);
+  try {
+    await ctx.runMutation(internal.investments.internalUpsertStockPriceCache, {
+      symbol: "__HOLIDAY_PAUSE__",
+      name: pricesMoved ? "CONFIRMED_OPEN" : nextCount >= 2 ? "PAUSED_CONFIRMED" : "CONFIRMING_1",
+      price: nextCount,
+      searchKey: `__holiday_pause_${scopeKey}__`,
+    });
+  } catch {}
+  return { count: nextCount, isPaused: nextCount >= 2, isConfirmedOpen: nextCount === -1 };
+}
+
+/**
+ * Twice-Daily Market Holiday & Session Calendar Sync (03:00 AM IST & 08:45 AM IST every day):
+ * - India: Upstox + NSE trading holidays + Yahoo ^NSEI currentTradingPeriod (catches weekend special sessions).
+ * - Global: Yahoo Finance currentTradingPeriod per active exchange (catches non-bank holidays & early closes),
+ *   with Nager.Date / OpenHolidaysAPI as secondary fallback.
+ */
+export const internalSyncDailyMarketCalendarsJob = internalAction({
+  args: {},
+  handler: async (ctx) => {
+    const now = Date.now();
+    const istNow = new Date(now + 5.5 * 60 * 60 * 1000);
+    const istYear = istNow.getUTCFullYear();
+    const istDateStr = `${istYear}-${String(istNow.getUTCMonth() + 1).padStart(2, "0")}-${String(istNow.getUTCDate()).padStart(2, "0")}`;
+
+    // 1. Sync Indian holidays (Upstox + NSE) and check ^NSEI for special weekend open sessions
+    const indianHolidays = await ensureIndianHolidaysLoaded(true);
+    const nseiSession = await fetchYahooTradingSession("^NSEI", "Asia/Kolkata", 375);
+    if (nseiSession.ok && nseiSession.sessionDateStr === istDateStr) {
+      const dow = istNow.getUTCDay();
+      if (dow === 0 || dow === 6) {
+        indianSpecialOpenDates.add(istDateStr);
+      }
+    }
+    try {
+      await ctx.runMutation(internal.investments.internalUpsertStockPriceCache, {
+        symbol: "__MARKET_CALENDAR__",
+        name: JSON.stringify({
+          year: istYear,
+          dates: Array.from(indianHolidays),
+          specialOpenDates: Array.from(indianSpecialOpenDates),
+          istDateStr,
+          isHolidayToday: indianHolidays.has(istDateStr) && !indianSpecialOpenDates.has(istDateStr),
+        }),
+        price: indianHolidays.has(istDateStr) ? 1 : 0,
+        searchKey: "__market_cal_india__",
+      });
+    } catch {}
+
+    // 2. Sync active global exchanges held by users (always include US as baseline)
+    const allInvestments: any[] = await ctx.runQuery(internal.investments.internalListInvestments, {});
+    const activeSchedules = new Map<string, ExchangeSchedule>();
+    activeSchedules.set("US", US_DEFAULT_EXCHANGE_SCHEDULE);
+
+    for (const inv of allInvestments || []) {
+      if (inv.assetType === "stocks" && isGlobalEquityInstrument(inv.name, inv.ticker, inv.isin)) {
+        const sched = getGlobalExchangeSchedule(inv.ticker || inv.name);
+        if (!activeSchedules.has(sched.countryCode)) {
+          activeSchedules.set(sched.countryCode, sched);
+        }
+      }
+    }
+
+    const syncedCountries: string[] = [];
+    for (const [countryCode, sched] of activeSchedules.entries()) {
+      const zp = getZonedDateParts(new Date(now), sched.timeZone);
+      globalDailySessionCache.delete(`${countryCode}_${zp.dateStr}`);
+      await resolveGlobalDailySession(ctx, sched, zp);
+      syncedCountries.push(`${countryCode}:${zp.dateStr}`);
+    }
+
+    console.log(`[DailyMarketCalendar] Synced India (${istDateStr}, holiday=${indianHolidays.has(istDateStr)}) + ${syncedCountries.length} global exchanges.`);
+    return { istDateStr, indianHolidayCount: indianHolidays.size, syncedCountries };
+  },
+});
+
 export const internalVerifyAndCleanMfCacheJob = internalAction({
   args: {},
   handler: async (ctx) => {
-    await ensureIndianHolidaysLoaded();
+    await hydrateIndianCalendar(ctx);
     const marketStatus = getIndianMarketStatus();
 
-    // Guard: On weekends (Sat/Sun) and official NSE/BSE holidays, AMCs do NOT calculate or release NAVs.
-    if (marketStatus.isWeekend || marketStatus.isHoliday) {
+    if (marketStatus.isWeekend) {
       return { skipped: true, reason: marketStatus.reason };
+    }
+    if (marketStatus.isHoliday) {
+      const pauseState = await getHolidayPauseState(ctx, `IN_MF_${marketStatus.istDateStr}`);
+      if (pauseState.isPaused) {
+        return { skipped: true, reason: `${marketStatus.reason} (paused after 2 confirmations)` };
+      }
+      if (!pauseState.isConfirmedOpen) {
+        const sampleSchemes: any[] = await ctx.runQuery(internal.investments.internalListAllInvestedMfSchemes, {});
+        let moved = false;
+        for (const s of (sampleSchemes || []).slice(0, 3)) {
+          const cached: any = await ctx.runQuery(internal.investments.internalGetCachedMfNav, {
+            isin: s.isin, schemeCode: s.schemeCode, searchKey: s.searchKey,
+          });
+          const amfi = await fetchMfNav(s.name, s.notes, s.schemeCode, s.isin);
+          if (amfi && amfi.nav > 0 && (!cached || cached.nav !== amfi.nav || (amfi.date && cached.navDate !== amfi.date))) {
+            moved = true;
+            break;
+          }
+        }
+        const res = await recordHolidayTriggerResult(ctx, `IN_MF_${marketStatus.istDateStr}`, moved);
+        if (!moved) {
+          return { skipped: true, reason: `${marketStatus.reason} (confirm ${res.count}/2)` };
+        }
+      }
     }
 
     // 1. Fetch all distinct mutual fund schemes invested across ALL users in the app
@@ -4645,14 +4982,50 @@ export const internalVerifyAndCleanMfCacheJob = internalAction({
 export const internalSyncMfApi6xDailyJob = internalAction({
   args: {},
   handler: async (ctx) => {
-    await ensureIndianHolidaysLoaded();
+    await hydrateIndianCalendar(ctx);
     const marketStatus = getIndianMarketStatus();
     // Saturday 03:14 AM and 05:10 AM IST runs capture Friday night's late mfapi.in NAV batches
     const istNow = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
     const isSatEarlyWindow = istNow.getUTCDay() === 6 && marketStatus.currentMinutes <= 360;
-    if ((marketStatus.isWeekend && !isSatEarlyWindow) || marketStatus.isHoliday) {
+    const prevIstDate = new Date(istNow.getTime() - 24 * 60 * 60 * 1000);
+    const prevIstDateStr = `${prevIstDate.getUTCFullYear()}-${String(prevIstDate.getUTCMonth() + 1).padStart(2, "0")}-${String(prevIstDate.getUTCDate()).padStart(2, "0")}`;
+    const isEffectiveHoliday = isSatEarlyWindow
+      ? Boolean(indianHolidayCache?.dates.has(prevIstDateStr)) && !indianSpecialOpenDates.has(prevIstDateStr)
+      : marketStatus.isHoliday;
+
+    if (marketStatus.isWeekend && !isSatEarlyWindow) {
       console.log(`[MfApi6xDaily] Market closed today (${marketStatus.reason}). Skipping.`);
       return { skipped: true, reason: marketStatus.reason };
+    }
+    if (isSatEarlyWindow && isEffectiveHoliday) {
+      console.log(`[MfApi6xDaily] Friday ${prevIstDateStr} was an NSE/BSE holiday. Skipping Saturday early batch.`);
+      return { skipped: true, reason: `Friday holiday (${prevIstDateStr})` };
+    }
+    if (marketStatus.isHoliday) {
+      const pauseState = await getHolidayPauseState(ctx, `IN_MF_${marketStatus.istDateStr}`);
+      if (pauseState.isPaused) {
+        console.log(`[MfApi6xDaily] Holiday confirmed for ${marketStatus.istDateStr} (paused). Skipping.`);
+        return { skipped: true, reason: `Holiday confirmed (${marketStatus.istDateStr})` };
+      }
+      if (!pauseState.isConfirmedOpen) {
+        const sampleSchemes: any[] = await ctx.runQuery(internal.investments.internalListAllInvestedMfSchemes, {});
+        let moved = false;
+        for (const s of (sampleSchemes || []).slice(0, 3)) {
+          const cached: any = await ctx.runQuery(internal.investments.internalGetCachedMfNav, {
+            isin: s.isin, schemeCode: s.schemeCode, searchKey: s.searchKey,
+          });
+          const amfi = await fetchMfNav(s.name, s.notes, s.schemeCode, s.isin);
+          if (amfi && amfi.nav > 0 && (!cached || cached.nav !== amfi.nav || (amfi.date && cached.navDate !== amfi.date))) {
+            moved = true;
+            break;
+          }
+        }
+        const res = await recordHolidayTriggerResult(ctx, `IN_MF_${marketStatus.istDateStr}`, moved);
+        if (!moved) {
+          console.log(`[MfApi6xDaily] Holiday ${marketStatus.istDateStr} unchanged (confirm ${res.count}/2). Skipping.`);
+          return { skipped: true, reason: `Holiday confirm ${res.count}/2 (${marketStatus.istDateStr})` };
+        }
+      }
     }
     console.log("[MfApi6xDaily] Starting 6x daily scheduled mutual fund sync...");
 
@@ -4865,6 +5238,43 @@ export const internalGetCachedStockPrice = internalQuery({
  * Inserts or updates an authentic stock quote into the stockPriceCache table.
  * Indexes and addresses each stock by its unique ISIN and resolved Ticker.NS / Ticker.BO.
  */
+async function patchStockPriceIfChanged(
+  ctx: any,
+  existing: any,
+  patch: {
+    isin?: string;
+    symbol: string;
+    name: string;
+    price: number;
+    prevClose?: number;
+    change?: number;
+    changePercent?: number;
+    searchKey: string;
+  },
+  now: number
+) {
+  const unchanged =
+    existing.price === patch.price &&
+    existing.symbol === patch.symbol &&
+    existing.name === patch.name &&
+    existing.isin === patch.isin &&
+    existing.searchKey === patch.searchKey &&
+    existing.prevClose === patch.prevClose &&
+    existing.change === patch.change &&
+    existing.changePercent === patch.changePercent;
+
+  // Skip redundant DB write when identical data was already written within 30s (prevents Convex write conflicts)
+  if (unchanged && existing.lastFetchedAt && now - existing.lastFetchedAt < 30_000) {
+    return existing._id;
+  }
+
+  await ctx.db.patch(existing._id, {
+    ...patch,
+    lastFetchedAt: now,
+  });
+  return existing._id;
+}
+
 export const internalUpsertStockPriceCache = internalMutation({
   args: {
     isin: v.optional(v.string()),
@@ -4886,16 +5296,21 @@ export const internalUpsertStockPriceCache = internalMutation({
         .withIndex("by_search_key", (q) => q.eq("searchKey", args.searchKey))
         .first();
       if (existingByKey) {
-        await ctx.db.patch(existingByKey._id, {
-          symbol: args.symbol || existingByKey.symbol,
-          name: args.name || existingByKey.name,
-          price: args.price,
-          prevClose: args.prevClose ?? existingByKey.prevClose,
-          change: args.change ?? existingByKey.change,
-          changePercent: args.changePercent ?? existingByKey.changePercent,
-          lastFetchedAt: now,
-        });
-        return existingByKey._id;
+        return await patchStockPriceIfChanged(
+          ctx,
+          existingByKey,
+          {
+            isin: existingByKey.isin,
+            symbol: args.symbol || existingByKey.symbol,
+            name: args.name || existingByKey.name,
+            price: args.price,
+            prevClose: args.prevClose ?? existingByKey.prevClose,
+            change: args.change ?? existingByKey.change,
+            changePercent: args.changePercent ?? existingByKey.changePercent,
+            searchKey: existingByKey.searchKey,
+          },
+          now
+        );
       }
       return await ctx.db.insert("stockPriceCache", {
         isin: args.isin,
@@ -4917,17 +5332,21 @@ export const internalUpsertStockPriceCache = internalMutation({
         .withIndex("by_isin", (q) => q.eq("isin", args.isin!))
         .first();
       if (existing) {
-        await ctx.db.patch(existing._id, {
-          symbol: args.symbol || existing.symbol,
-          name: args.name || existing.name,
-          price: args.price,
-          prevClose: args.prevClose ?? existing.prevClose,
-          change: args.change ?? existing.change,
-          changePercent: args.changePercent ?? existing.changePercent,
-          searchKey: args.searchKey || existing.searchKey,
-          lastFetchedAt: now,
-        });
-        return existing._id;
+        return await patchStockPriceIfChanged(
+          ctx,
+          existing,
+          {
+            isin: existing.isin,
+            symbol: args.symbol || existing.symbol,
+            name: args.name || existing.name,
+            price: args.price,
+            prevClose: args.prevClose ?? existing.prevClose,
+            change: args.change ?? existing.change,
+            changePercent: args.changePercent ?? existing.changePercent,
+            searchKey: args.searchKey || existing.searchKey,
+          },
+          now
+        );
       }
     }
 
@@ -4938,17 +5357,21 @@ export const internalUpsertStockPriceCache = internalMutation({
         .withIndex("by_symbol", (q) => q.eq("symbol", args.symbol))
         .first();
       if (existing) {
-        await ctx.db.patch(existing._id, {
-          isin: args.isin || existing.isin,
-          name: args.name || existing.name,
-          price: args.price,
-          prevClose: args.prevClose ?? existing.prevClose,
-          change: args.change ?? existing.change,
-          changePercent: args.changePercent ?? existing.changePercent,
-          searchKey: args.searchKey || existing.searchKey,
-          lastFetchedAt: now,
-        });
-        return existing._id;
+        return await patchStockPriceIfChanged(
+          ctx,
+          existing,
+          {
+            isin: args.isin || existing.isin,
+            symbol: existing.symbol,
+            name: args.name || existing.name,
+            price: args.price,
+            prevClose: args.prevClose ?? existing.prevClose,
+            change: args.change ?? existing.change,
+            changePercent: args.changePercent ?? existing.changePercent,
+            searchKey: args.searchKey || existing.searchKey,
+          },
+          now
+        );
       }
     }
 
@@ -4959,17 +5382,21 @@ export const internalUpsertStockPriceCache = internalMutation({
         .withIndex("by_search_key", (q) => q.eq("searchKey", args.searchKey))
         .first();
       if (existingByKey) {
-        await ctx.db.patch(existingByKey._id, {
-          isin: args.isin || existingByKey.isin,
-          symbol: args.symbol || existingByKey.symbol,
-          name: args.name || existingByKey.name,
-          price: args.price,
-          prevClose: args.prevClose ?? existingByKey.prevClose,
-          change: args.change ?? existingByKey.change,
-          changePercent: args.changePercent ?? existingByKey.changePercent,
-          lastFetchedAt: now,
-        });
-        return existingByKey._id;
+        return await patchStockPriceIfChanged(
+          ctx,
+          existingByKey,
+          {
+            isin: args.isin || existingByKey.isin,
+            symbol: args.symbol || existingByKey.symbol,
+            name: args.name || existingByKey.name,
+            price: args.price,
+            prevClose: args.prevClose ?? existingByKey.prevClose,
+            change: args.change ?? existingByKey.change,
+            changePercent: args.changePercent ?? existingByKey.changePercent,
+            searchKey: existingByKey.searchKey,
+          },
+          now
+        );
       }
     }
 
@@ -5067,7 +5494,7 @@ async function getOrFetchStockPriceWithCache(
   name: string,
   options?: { force?: boolean; notes?: string; knownIsin?: string; knownTicker?: string; statementPrice?: number }
 ): Promise<{ price: number; prevClose?: number; symbol?: string; isin?: string; isCached?: boolean } | null> {
-  await ensureIndianHolidaysLoaded();
+  await hydrateIndianCalendar(ctx);
   const combined = `${name} ${options?.notes || ""}`;
   const resolvedIsin = options?.knownIsin || extractStockIsin(combined) || extractSecurityIsin(combined);
   const searchKey = normalizeStockSearchKey(name);
@@ -5098,15 +5525,18 @@ async function getOrFetchStockPriceWithCache(
 
   const isGlobal = isGlobalEquityInstrument(name, options?.knownTicker, resolvedIsin, cached?.symbol);
   let isMarketOpen = false;
+  let isMarketHoliday = false;
   let latestCloseTime = 0;
 
   if (isGlobal) {
-    const globalMkt = await getGlobalMarketStatusAndCloseMs(options?.knownTicker || cached?.symbol || name);
+    const globalMkt = await getGlobalMarketStatusAndCloseMs(options?.knownTicker || cached?.symbol || name, ctx);
     isMarketOpen = globalMkt.isOpen;
+    isMarketHoliday = globalMkt.isHoliday;
     latestCloseTime = globalMkt.latestCloseTimeMs;
   } else {
     const indianMkt = getIndianMarketStatus();
     isMarketOpen = indianMkt.isOpen;
+    isMarketHoliday = indianMkt.isHoliday;
     latestCloseTime = getLatestMarketCloseTimeMs();
   }
 
@@ -5256,7 +5686,7 @@ async function runSyncLiveMarketPrices(
       return { success: true, count: 0, updates: [] };
     }
 
-    await ensureIndianHolidaysLoaded();
+    await hydrateIndianCalendar(ctx);
     const marketStatus = getIndianMarketStatus();
     const isMktOpen = marketStatus.isOpen; // 9:15 AM - 3:30 PM IST on regular trading weekdays
     const now = Date.now();
@@ -5334,13 +5764,16 @@ async function runSyncLiveMarketPrices(
         if (!args.force) {
           const isGlobalTask = isGlobalEquityInstrument(task.name, task.ticker, task.isin);
           let exchangeOpen = false;
+          let exchangeHoliday = false;
           let closeMs = 0;
           if (isGlobalTask) {
-            const gMkt = await getGlobalMarketStatusAndCloseMs(candidateSym);
+            const gMkt = await getGlobalMarketStatusAndCloseMs(candidateSym, ctx);
             exchangeOpen = gMkt.isOpen;
+            exchangeHoliday = gMkt.isHoliday;
             closeMs = gMkt.latestCloseTimeMs;
           } else {
             exchangeOpen = isMktOpen;
+            exchangeHoliday = marketStatus.isHoliday;
             closeMs = getLatestMarketCloseTimeMs();
           }
           const existingCached: any = await ctx.runQuery(internal.investments.internalGetCachedStockPrice, {
@@ -6072,7 +6505,7 @@ export const fetchBatchLivePrices = action({
       }
     > = {};
 
-    await ensureIndianHolidaysLoaded();
+    await hydrateIndianCalendar(ctx);
     const indianMktOpen = getIndianMarketStatus().isOpen;
     const indianCloseMs = getLatestMarketCloseTimeMs();
     const batchNow = Date.now();
@@ -6097,7 +6530,7 @@ export const fetchBatchLivePrices = action({
           let exchangeOpen = indianMktOpen;
           let closeMs = indianCloseMs;
           if (isGlobalItem) {
-            const gMkt = await getGlobalMarketStatusAndCloseMs(primarySym);
+            const gMkt = await getGlobalMarketStatusAndCloseMs(primarySym, ctx);
             exchangeOpen = gMkt.isOpen;
             closeMs = gMkt.latestCloseTimeMs;
           }
@@ -7271,7 +7704,7 @@ export const verifyAndCorrectHolding = action({
 export const internalSyncMarketClose315Job = internalAction({
   args: {},
   handler: async (ctx) => {
-    await ensureIndianHolidaysLoaded();
+    await hydrateIndianCalendar(ctx);
     const marketStatus = getIndianMarketStatus();
     if (marketStatus.isWeekend || marketStatus.isHoliday) {
       console.log(`[MarketClose 3:15 PM] Market closed today (${marketStatus.reason}). Skipping.`);
@@ -7308,7 +7741,7 @@ export const internalSyncMarketClose315Job = internalAction({
 export const internalSyncMarketClose325Job = internalAction({
   args: {},
   handler: async (ctx) => {
-    await ensureIndianHolidaysLoaded();
+    await hydrateIndianCalendar(ctx);
     const marketStatus = getIndianMarketStatus();
     if (marketStatus.isWeekend || marketStatus.isHoliday) {
       console.log(`[MarketClose 3:25 PM] Market closed today (${marketStatus.reason}). Skipping.`);
@@ -7411,7 +7844,7 @@ export const internalSyncMarketClose325Job = internalAction({
 export const internalSyncMarketClose330Job = internalAction({
   args: {},
   handler: async (ctx) => {
-    await ensureIndianHolidaysLoaded();
+    await hydrateIndianCalendar(ctx);
     const marketStatus = getIndianMarketStatus();
     if (marketStatus.isWeekend || marketStatus.isHoliday) {
       console.log(`[MarketClose 3:30 PM] Market closed today (${marketStatus.reason}). Skipping.`);
@@ -7462,11 +7895,36 @@ export const internalSyncPostMarketCloseJob = internalSyncMarketClose330Job;
 export const internalSyncMfMidday1200Job = internalAction({
   args: {},
   handler: async (ctx) => {
-    await ensureIndianHolidaysLoaded();
+    await hydrateIndianCalendar(ctx);
     const marketStatus = getIndianMarketStatus();
-    if (marketStatus.isWeekend || marketStatus.isHoliday) {
+    if (marketStatus.isWeekend) {
       console.log(`[Midday MF 12:00 PM] Market closed today (${marketStatus.reason}). Skipping.`);
       return { skipped: true, reason: marketStatus.reason };
+    }
+    if (marketStatus.isHoliday) {
+      const pauseState = await getHolidayPauseState(ctx, `IN_MF_${marketStatus.istDateStr}`);
+      if (pauseState.isPaused) {
+        return { skipped: true, reason: `${marketStatus.reason} (paused)` };
+      }
+      if (!pauseState.isConfirmedOpen) {
+        const sampleSchemes: any[] = await ctx.runQuery(internal.investments.internalListAllInvestedMfSchemes, {});
+        let moved = false;
+        for (const s of (sampleSchemes || []).slice(0, 3)) {
+          const cached: any = await ctx.runQuery(internal.investments.internalGetCachedMfNav, {
+            isin: s.isin, schemeCode: s.schemeCode, searchKey: s.searchKey,
+          });
+          const amfi = await fetchMfNav(s.name, s.notes, s.schemeCode, s.isin);
+          if (amfi && amfi.nav > 0 && (!cached || cached.nav !== amfi.nav || (amfi.date && cached.navDate !== amfi.date))) {
+            moved = true;
+            break;
+          }
+        }
+        const res = await recordHolidayTriggerResult(ctx, `IN_MF_${marketStatus.istDateStr}`, moved);
+        if (!moved) {
+          console.log(`[Midday MF 12:00 PM] Holiday unchanged (confirm ${res.count}/2). Skipping.`);
+          return { skipped: true, reason: `${marketStatus.reason} (confirm ${res.count}/2)` };
+        }
+      }
     }
 
     console.log("[Midday MF 12:00 PM] Stage 1: Fetching AMFI NAVs and checking for changes against DB...");
@@ -7581,7 +8039,7 @@ export const internalSyncMfMidday1200Job = internalAction({
 export const internalSyncMfMidday1215Job = internalAction({
   args: {},
   handler: async (ctx) => {
-    await ensureIndianHolidaysLoaded();
+    await hydrateIndianCalendar(ctx);
     const marketStatus = getIndianMarketStatus();
     if (marketStatus.isWeekend || marketStatus.isHoliday) {
       console.log(`[Midday MF 12:15 PM] Market closed today (${marketStatus.reason}). Skipping.`);
@@ -7702,7 +8160,7 @@ export const internalSyncMfMidday1215Job = internalAction({
 export const internalSyncMfMidday1230Job = internalAction({
   args: {},
   handler: async (ctx) => {
-    await ensureIndianHolidaysLoaded();
+    await hydrateIndianCalendar(ctx);
     const marketStatus = getIndianMarketStatus();
     if (marketStatus.isWeekend || marketStatus.isHoliday) {
       console.log(`[Midday MF 12:30 PM] Market closed today (${marketStatus.reason}). Skipping.`);
@@ -8089,9 +8547,35 @@ export const getPortfolioHistory = action({
 export const internalSyncIntradayStocksJob = internalAction({
   args: {},
   handler: async (ctx) => {
-    await ensureIndianHolidaysLoaded();
+    await hydrateIndianCalendar(ctx);
     const marketStatus = getIndianMarketStatus();
-    if (!marketStatus.isOpen) {
+    if (marketStatus.isHoliday) {
+      const pauseState = await getHolidayPauseState(ctx, `IN_STOCK_${marketStatus.istDateStr}`);
+      if (pauseState.isPaused) {
+        return { skipped: true, reason: `${marketStatus.reason} (paused after 2 confirmations)` };
+      }
+      if (!pauseState.isConfirmedOpen) {
+        if (marketStatus.currentMinutes >= 555 && marketStatus.currentMinutes <= 930) {
+          const ySession = await fetchYahooTradingSession("^NSEI", "Asia/Kolkata", 375);
+          let moved = false;
+          if (ySession.ok && ySession.sessionDateStr === marketStatus.istDateStr) {
+            const nseiMap = await fetchBatchYahooQuotes(["^NSEI"]);
+            const nsei = nseiMap.get("^NSEI");
+            const cachedNsei: any = await ctx.runQuery(internal.investments.internalGetCachedStockPrice, {
+              symbol: "^NSEI",
+              searchKey: "__benchmark_index_nifty50__",
+            });
+            moved = Boolean(nsei && nsei.price > 0 && (!cachedNsei || Math.abs(nsei.price - cachedNsei.price) > 0.01));
+          }
+          const res = await recordHolidayTriggerResult(ctx, `IN_STOCK_${marketStatus.istDateStr}`, moved);
+          if (!moved) {
+            return { skipped: true, reason: `${marketStatus.reason} (confirm ${res.count}/2)` };
+          }
+        } else {
+          return { skipped: true, reason: marketStatus.reason };
+        }
+      }
+    } else if (!marketStatus.isOpen) {
       return { skipped: true, reason: marketStatus.reason };
     }
 
@@ -8118,6 +8602,8 @@ export const internalSyncGlobalAndCryptoJob = internalAction({
       {}
     );
     const targetIds: Id<"investments">[] = [];
+    const globalHolidayCacheByCountry = new Map<string, boolean>();
+
     for (const inv of allInvestments || []) {
       const isInvested =
         (inv.investedAmount && inv.investedAmount > 0) ||
@@ -8125,11 +8611,50 @@ export const internalSyncGlobalAndCryptoJob = internalAction({
         (inv.currentValue && inv.currentValue > 0);
       if (!isInvested) continue;
 
-      if (
-        inv.assetType === "crypto" ||
-        (inv.assetType === "stocks" && isGlobalEquityInstrument(inv.name, inv.ticker, inv.isin))
-      ) {
+      if (inv.assetType === "crypto") {
+        // Crypto is 24/7 — never paused on market holidays
         targetIds.push(inv._id);
+      } else if (inv.assetType === "stocks" && isGlobalEquityInstrument(inv.name, inv.ticker, inv.isin)) {
+        const sym = inv.ticker || inv.name;
+        const sched = getGlobalExchangeSchedule(sym);
+        const zp = getZonedDateParts(new Date(), sched.timeZone);
+        const scopeKey = `GLOBAL_${sched.countryCode}_${zp.dateStr}`;
+        let shouldSkipHoliday = globalHolidayCacheByCountry.get(scopeKey);
+
+        if (shouldSkipHoliday === undefined) {
+          const gMkt = await getGlobalMarketStatusAndCloseMs(sym, ctx);
+          if (gMkt.isHoliday) {
+            const pauseState = await getHolidayPauseState(ctx, scopeKey);
+            if (pauseState.isPaused) {
+              shouldSkipHoliday = true;
+            } else if (pauseState.isConfirmedOpen) {
+              shouldSkipHoliday = false;
+            } else {
+              const bench = COUNTRY_BENCHMARK_TICKERS[sched.countryCode] || sym;
+              const normalDur = getEffectiveExchangeCloseMin(sched, zp.dayOfWeek) - sched.openMin;
+              const ySession = await fetchYahooTradingSession(bench, sched.timeZone, normalDur);
+              let moved = false;
+              if (ySession.ok && ySession.sessionDateStr === zp.dateStr) {
+                const qMap = await fetchBatchYahooQuotes([bench], { convertToInr: false });
+                const q = qMap.get(bench.toUpperCase());
+                const cachedBench: any = await ctx.runQuery(internal.investments.internalGetCachedStockPrice, {
+                  symbol: bench.toUpperCase(),
+                  searchKey: normalizeStockSearchKey(bench),
+                });
+                moved = Boolean(q && q.price > 0 && (!cachedBench || Math.abs(q.price - cachedBench.price) > 0.01));
+              }
+              await recordHolidayTriggerResult(ctx, scopeKey, moved);
+              shouldSkipHoliday = !moved;
+            }
+          } else {
+            shouldSkipHoliday = false;
+          }
+          globalHolidayCacheByCountry.set(scopeKey, shouldSkipHoliday);
+        }
+
+        if (!shouldSkipHoliday) {
+          targetIds.push(inv._id);
+        }
       }
     }
 

@@ -159,5 +159,23 @@ crons.cron(
   internal.investments.internalSyncMfMidday1230Job
 );
 
+/**
+ * Twice-Daily Market Holiday & Session Calendar Sync (Zero-Auth Hybrid: Upstox/NSE + Yahoo + Nager.Date)
+ * Runs every day (including Sat/Sun to detect special weekend sessions like Muhurat/Budget Day):
+ * - 03:00 AM IST (21:30 UTC): Primary global + Indian holiday & early-close sync after US close & Oceania open.
+ * - 08:45 AM IST (03:15 UTC): Pre-open re-verification before NSE/BSE opens at 09:00 AM IST.
+ */
+crons.cron(
+  "daily-market-calendar-sync-0300-ist",
+  "30 21 * * *",
+  internal.investments.internalSyncDailyMarketCalendarsJob
+);
+
+crons.cron(
+  "daily-market-calendar-sync-0845-ist",
+  "15 3 * * *",
+  internal.investments.internalSyncDailyMarketCalendarsJob
+);
+
 export default crons;
 
