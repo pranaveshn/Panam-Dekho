@@ -1315,22 +1315,39 @@ export async function resolveTickerFromIsin(isin: string): Promise<string | null
     }
     if (res && res.ok) {
       const data: any = await res.json();
-      const quotes: any[] = data?.quotes || [];
-      // 1. Direct NSE (.NS) match - primary high-volume Indian exchange
-      const nse = quotes.find((q) => q.symbol && q.symbol.toUpperCase().endsWith(".NS"));
-      if (nse?.symbol) return nse.symbol.toUpperCase();
+      const quotes: any[] = (data?.quotes || []).filter(
+        (q: any) =>
+          q?.symbol &&
+          !q.symbol.includes("=F") &&
+          !q.symbol.startsWith("^") &&
+          !/^0P0/i.test(q.symbol) &&
+          !/INAV\.(NS|BO)$/i.test(q.symbol) &&
+          q.quoteType !== "INDEX" &&
+          q.quoteType !== "FUTURE" &&
+          q.quoteType !== "CURRENCY"
+      );
+      const isIndianIsin = upper.startsWith("IN");
 
-      // 2. If BSE (.BO) returned:
-      const bse = quotes.find((q) => q.symbol && q.symbol.toUpperCase().endsWith(".BO"));
-      if (bse?.symbol) {
-        const symUpper = bse.symbol.toUpperCase();
-        const base = symUpper.replace(/\.BO$/, "");
-        if (/^\d+$/.test(base)) {
-          // Pure BSE Scrip Code (e.g. 500325.BO) -> return BSE quote directly
-          return symUpper;
+      if (isIndianIsin) {
+        // 1. Direct NSE (.NS) match - primary high-volume Indian exchange (skip iNAV feeds)
+        const nse = quotes.find((q) => q.symbol.toUpperCase().endsWith(".NS"));
+        if (nse?.symbol) return nse.symbol.toUpperCase();
+
+        // 2. If BSE (.BO) returned:
+        const bse = quotes.find((q) => q.symbol.toUpperCase().endsWith(".BO"));
+        if (bse?.symbol) {
+          const symUpper = bse.symbol.toUpperCase();
+          const base = symUpper.replace(/\.BO$/, "");
+          if (/^\d+$/.test(base)) {
+            return symUpper;
+          }
+          return `${base}.NS`;
         }
-        return `${base}.NS`;
       }
+
+      // Global ISINs (US, IE, LU, DE, GB, JP, HK, CA, etc.): prefer EQUITY or ETF over MUTUALFUND
+      const primaryEqOrEtf = quotes.find((q) => q.quoteType === "EQUITY" || q.quoteType === "ETF");
+      if (primaryEqOrEtf?.symbol) return primaryEqOrEtf.symbol.toUpperCase();
 
       if (quotes.length > 0 && quotes[0].symbol) {
         return quotes[0].symbol.toUpperCase();
@@ -1422,10 +1439,17 @@ async function fetchStockQuote(
   knownTicker?: string,
   statementPrice?: number
 ): Promise<{ price: number; prevClose?: number; symbol?: string; isin?: string } | null> {
-  // Guard: If this asset is clearly a mutual fund scheme, NEVER treat it as a stock!
-  const isEtfName = /\b(etf|ietf|bees|\w+bees|exchange\s*traded\s*fund|sgb\s*\d*)\b|(goldbees|goldietf|goldcase|gold1|axisgold|hdfcgold|icicigold|sbigold|kotakgold|tatagold|silverbees|silverietf|tatsilv|kotaksilv|icicisilv)/i.test(name);
+  const combined = `${name} ${notes || ""}`;
+  const isin = knownIsin || extractStockIsin(combined) || extractSecurityIsin(combined);
+  const isExplicitNonIndian = Boolean(
+    (isin && !isin.toUpperCase().startsWith("IN")) ||
+    isGlobalEquityInstrument(name, knownTicker, isin)
+  );
+  // Guard: If this asset is clearly an Indian mutual fund scheme, NEVER treat it as a stock!
+  // Global mutual funds (non-Indian ISIN or global ticker) are allowed through to Yahoo Finance.
+  const isEtfName = /\b(etf|etc|ietf|bees|\w+bees|exchange\s*traded\s*(?:fund|commodity)|sgb\s*\d*)\b|(goldbees|goldietf|goldcase|gold1|goldaxis|axisgold|hdfcgold|icicigold|sbigold|kotakgold|tatagold|silverbees|silverietf|tatsilv|kotaksilv|icicisilv)/i.test(name);
   const isMutualFund = /\b(mutual\s*fund|index\s*fund|flexi\s*cap|mid\s*cap|small\s*cap|large\s*cap|balanced\s*advantage|liquid\s*fund|direct\s*fund|debt\s*fund|hybrid\s*fund|fof|fund\s*of\s*funds?|direct\s*plan|regular\s*plan|growth\s*plan|\bgrowth\b|\bdir\b|\breg\b)\b/i.test(name);
-  if (isMutualFund && !isEtfName) {
+  if (isMutualFund && !isEtfName && !isExplicitNonIndian) {
     return null;
   }
 
@@ -1436,15 +1460,21 @@ async function fetchStockQuote(
     .replace(/[-_\s]+(?:EQ|BE|SM|ST|BL|BZ)$/i, "")
     .replace(/[\[\(]?(?:EQ|BE|SM|ST|BL|BZ)[\]\)]?$/i, "")
     .trim();
-  const combined = `${name} ${notes || ""}`;
-  const isin = knownIsin || extractStockIsin(combined) || extractSecurityIsin(combined);
   const candidates: string[] = [];
   const highPriorityCandidates: string[] = [];
+  const candidateTitles = new Map<string, string>();
+  const candidateQuoteTypes = new Map<string, string>();
 
-  const addCandidate = (sym?: string, highPriority = false) => {
+  const addCandidate = (sym?: string, highPriority = false, title?: string, quoteType?: string) => {
     if (!sym) return;
     const s = sym.trim().toUpperCase();
-    if (s.startsWith("^")) return; // Indices (^BSESN, ^NSEI) are market benchmarks, not tradeable equity/ETF holdings
+    if (s.startsWith("^") || /INAV\.(NS|BO)$/i.test(s)) return; // Skip benchmark indices and indicative NAV feeds
+    if (title && !candidateTitles.has(s)) {
+      candidateTitles.set(s, title);
+    }
+    if (quoteType && !candidateQuoteTypes.has(s)) {
+      candidateQuoteTypes.set(s, quoteType);
+    }
     if (highPriority && !highPriorityCandidates.includes(s)) {
       highPriorityCandidates.push(s);
     }
@@ -1518,11 +1548,15 @@ async function fetchStockQuote(
   }
 
   const tokens = clean.split(/[^A-Z0-9]+/).filter((t) => t.length >= 2 && t.length <= 14);
-  // Only add firstToken as candidate if the input was actually a single-word stock ticker (e.g. "ZOMATO" or "RELIANCE")
+  // Only add firstToken as candidate if the input was actually a single-word stock ticker (e.g. "ZOMATO", "RELIANCE", "AAPL")
   if (tokens.length === 1 && tokens[0].length >= 2) {
     const firstToken = tokens[0];
-    addCandidate(`${firstToken}.NS`, true);
-    addCandidate(`${firstToken}.BO`, true);
+    if (isExplicitNonIndian) {
+      addCandidate(firstToken, true);
+    } else {
+      addCandidate(`${firstToken}.NS`, true);
+      addCandidate(`${firstToken}.BO`, true);
+    }
   }
 
   const tryResolveFromBatch = async (syms: string[]): Promise<{ price: number; prevClose?: number; symbol?: string; isin?: string } | null> => {
@@ -1553,10 +1587,20 @@ async function fetchStockQuote(
           if (cleanSym === clean || cleanSym === strippedCorporate.replace(/[^A-Z0-9]/g, "")) {
             score += 250;
           }
+          const candTitle = q.shortName || candidateTitles.get(sym) || "";
+          if (candTitle) {
+            score += scoreStockEtfCandidate({ title: candTitle }, name, isin, knownTicker);
+          }
+          const candQType = candidateQuoteTypes.get(sym);
+          if (candQType === "EQUITY" || candQType === "ETF") {
+            score += 20;
+          } else if (candQType === "MUTUALFUND") {
+            score += isExplicitNonIndian && isMutualFund ? 15 : -30;
+          }
           if (highPriorityCandidates.includes(sym)) {
             score += 100;
           }
-          if (sym.endsWith(".NS")) {
+          if (!isExplicitNonIndian && sym.endsWith(".NS")) {
             score += 25;
           }
 
@@ -1652,12 +1696,23 @@ async function fetchStockQuote(
       if (searchRes && searchRes.ok) {
         const data: any = await searchRes.json();
         for (const q of data?.quotes || []) {
-          if (!q.symbol || q.symbol.includes("=F") || q.symbol.startsWith("^") || /^0P0/i.test(q.symbol)) continue;
+          if (
+            !q.symbol ||
+            q.symbol.includes("=F") ||
+            q.symbol.startsWith("^") ||
+            /^0P0/i.test(q.symbol) ||
+            /INAV\.(NS|BO)$/i.test(q.symbol) ||
+            q.quoteType === "INDEX" ||
+            q.quoteType === "FUTURE" ||
+            q.quoteType === "CURRENCY"
+          ) continue;
           const sym = q.symbol.toUpperCase();
-          if (sym.endsWith(".BO")) {
-            addCandidate(sym.replace(/\.BO$/, ".NS"), true);
+          const title = String(q.shortname || q.longname || "").trim();
+          const qType = typeof q.quoteType === "string" ? q.quoteType.toUpperCase() : undefined;
+          if (!isExplicitNonIndian && sym.endsWith(".BO")) {
+            addCandidate(sym.replace(/\.BO$/, ".NS"), true, title, qType);
           }
-          addCandidate(sym, true);
+          addCandidate(sym, true, title, qType);
         }
       }
     } catch { }
@@ -1665,7 +1720,7 @@ async function fetchStockQuote(
 
   // 4. Direct bare ticker match if single word / short identifier
   if (/^[A-Z0-9.\-]{1,14}$/.test(clean)) {
-    if (clean.includes(".")) {
+    if (clean.includes(".") || isExplicitNonIndian) {
       addCandidate(clean, true);
     } else {
       addCandidate(`${clean}.NS`, true);
@@ -1675,42 +1730,56 @@ async function fetchStockQuote(
   }
   const compact = strippedCorporate.replace(/[^A-Z0-9]/g, "");
   if (compact.length >= 2 && compact.length <= 14) {
-    addCandidate(`${compact}.NS`, true);
-    addCandidate(`${compact}.BO`, true);
+    if (isExplicitNonIndian) {
+      addCandidate(compact, true);
+    } else {
+      addCandidate(`${compact}.NS`, true);
+      addCandidate(`${compact}.BO`, true);
+    }
   }
   // Try hyphenated for multi-word (e.g. BAJAJ-AUTO, M&M)
   const hyphenated = strippedCorporate.replace(/[^A-Z0-9]+/g, "-");
   if (hyphenated.length >= 2 && hyphenated.length <= 14 && hyphenated !== compact) {
-    addCandidate(`${hyphenated}.NS`, true);
-    addCandidate(`${hyphenated}.BO`, true);
+    if (isExplicitNonIndian) {
+      addCandidate(hyphenated, true);
+    } else {
+      addCandidate(`${hyphenated}.NS`, true);
+      addCandidate(`${hyphenated}.BO`, true);
+    }
   }
 
   // 5. Fallback tokens only if no candidates found yet
   if (candidates.length === 0) {
     for (const t of tokens) {
       if (t.length >= 4 && /^[A-Z0-9]+$/.test(t)) {
-        addCandidate(`${t}.NS`);
-        addCandidate(`${t}.BO`);
+        if (isExplicitNonIndian) {
+          addCandidate(t);
+        } else {
+          addCandidate(`${t}.NS`);
+          addCandidate(`${t}.BO`);
+        }
       }
     }
   }
 
-  // Strict priority: High priority search matches first, with NSE (.NS) prioritized over BSE (.BO)
+  // Strict priority: High priority search matches first; prioritize NSE (.NS) > BSE (.BO) for Indian assets
   candidates.sort((a, b) => {
     const aHigh = highPriorityCandidates.includes(a);
     const bHigh = highPriorityCandidates.includes(b);
     if (aHigh && !bHigh) return -1;
     if (!aHigh && bHigh) return 1;
 
-    const aNse = a.endsWith(".NS");
-    const bNse = b.endsWith(".NS");
-    if (aNse && !bNse) return -1;
-    if (!aNse && bNse) return 1;
+    if (!isExplicitNonIndian) {
+      const aNse = a.endsWith(".NS");
+      const bNse = b.endsWith(".NS");
+      if (aNse && !bNse) return -1;
+      if (!aNse && bNse) return 1;
 
-    const aBse = a.endsWith(".BO");
-    const bBse = b.endsWith(".BO");
-    if (aBse && !bBse) return -1;
-    if (!aBse && bBse) return 1;
+      const aBse = a.endsWith(".BO");
+      const bBse = b.endsWith(".BO");
+      if (aBse && !bBse) return -1;
+      if (!aBse && bBse) return 1;
+    }
 
     return 0;
   });
@@ -4246,7 +4315,7 @@ async function hydrateIndianCalendar(ctx: any): Promise<Set<string>> {
 async function resolveGlobalDailySession(
   ctx: any,
   sched: ExchangeSchedule,
-  zp: { year: number; dayOfWeek: number; dateStr: string },
+  zp: { year: number; dayOfWeek: number; minutes: number; dateStr: string },
   symbolOrTicker?: string
 ): Promise<DailyExchangeSession> {
   const cacheKey = `${sched.countryCode}_${zp.dateStr}`;
@@ -4290,16 +4359,18 @@ async function resolveGlobalDailySession(
   if (benchmark) {
     const ySession = await fetchYahooTradingSession(benchmark, sched.timeZone, normalDur);
     if (ySession.ok && ySession.sessionDateStr) {
-      resolvedByYahoo = true;
       if (ySession.sessionDateStr === zp.dateStr) {
+        resolvedByYahoo = true;
         isOpenSession = true;
         isHoliday = false;
         if (ySession.isEarlyClose && ySession.closeMin) {
           earlyCloseMin = ySession.closeMin;
         }
-      } else {
+      } else if (zp.minutes >= sched.openMin + 15) {
+        // Only treat mismatched sessionDateStr as holiday once exchange is past open time
+        resolvedByYahoo = true;
         isOpenSession = false;
-        isHoliday = isScheduledDay; // Scheduled weekday but Yahoo shows no session today => exchange holiday
+        isHoliday = isScheduledDay;
       }
     }
   }
@@ -6130,20 +6201,31 @@ async function runSyncLiveMarketPrices(
                 if (cry.symbol && !resolvedTicker) resolvedTicker = cry.symbol;
               }
             } else if (task.assetType === "gold") {
-              const gRes = await resolveGoldAssetPrice(ctx, {
-                name: task.name,
-                notes: task.notes,
-                isin: resolvedIsin,
-                ticker: resolvedTicker,
-                schemeCode: resolvedSchemeCode,
-                force: args.force,
-              });
-              if (gRes && gRes.price > 0) {
-                livePrice = gRes.price;
-                prevClose = gRes.prevClose;
-                if (gRes.symbol && !gRes.symbol.endsWith("_INR_G") && !gRes.schemeCode) resolvedTicker = gRes.symbol;
-                if (gRes.schemeCode && !resolvedSchemeCode) resolvedSchemeCode = gRes.schemeCode;
-                if (gRes.isin && !resolvedIsin) resolvedIsin = gRes.isin;
+              const candidateSym = (
+                resolvedTicker ||
+                (task.name && (task.name.toUpperCase().endsWith(".NS") || task.name.toUpperCase().endsWith(".BO")) ? task.name : "")
+              ).trim().toUpperCase();
+              const pre = candidateSym ? prefetchedStockQuotes.get(candidateSym) : undefined;
+              if (pre && pre.price > 0) {
+                livePrice = pre.price;
+                prevClose = pre.prevClose;
+                if (pre.symbol) resolvedTicker = pre.symbol;
+              } else {
+                const gRes = await resolveGoldAssetPrice(ctx, {
+                  name: task.name,
+                  notes: task.notes,
+                  isin: resolvedIsin,
+                  ticker: resolvedTicker,
+                  schemeCode: resolvedSchemeCode,
+                  force: args.force,
+                });
+                if (gRes && gRes.price > 0) {
+                  livePrice = gRes.price;
+                  prevClose = gRes.prevClose;
+                  if (gRes.symbol && !gRes.symbol.endsWith("_INR_G") && !gRes.schemeCode) resolvedTicker = gRes.symbol;
+                  if (gRes.schemeCode && !resolvedSchemeCode) resolvedSchemeCode = gRes.schemeCode;
+                  if (gRes.isin && !resolvedIsin) resolvedIsin = gRes.isin;
+                }
               }
             } else {
               const candidateSym = (
@@ -6504,8 +6586,9 @@ async function resolveGoldAssetPrice(
 ): Promise<{ price: number; prevClose?: number; symbol?: string; isin?: string; schemeCode?: number; date?: string } | null> {
   const { name, notes, isin, ticker, schemeCode, statementPrice, force } = opts;
   const isDigitalOrPhysical = /\b(digi|digital|physical|24k|22k|coin|bar|bullion|mmtc|safegold|augmont)\b/i.test(name);
-  const isEtf = /\b(etf|ietf|bees|\w+bees|exchange\s*traded\s*fund|sgb\s*\d*)\b|(goldbees|goldietf|goldcase|gold1|axisgold|hdfcgold|icicigold|sbigold|kotakgold|tatagold|silverbees|silverietf|tatsilv|kotaksilv|icicisilv)/i.test(name);
-  const isMf = !isEtf && (Boolean(schemeCode) || /\b(fund|fof|savings|direct|regular|growth|idcw)\b/i.test(name));
+  const isEtf = /\b(etf|etc|ietf|bees|\w+bees|exchange\s*traded\s*(?:fund|commodity)|sgb\s*\d*)\b|(goldbees|goldietf|goldcase|gold1|goldaxis|axisgold|hdfcgold|icicigold|sbigold|kotakgold|tatagold|silverbees|silverietf|tatsilv|kotaksilv|icicisilv)/i.test(name);
+  const isGlobalGold = isGlobalEquityInstrument(name, ticker, isin);
+  const isMf = !isEtf && !isGlobalGold && (Boolean(schemeCode) || /\b(fund|fof|savings|direct|regular|growth|idcw)\b/i.test(name));
 
   // 1. Gold / Silver Mutual Funds -> AMFI NAV
   if (isMf) {
@@ -6532,8 +6615,8 @@ async function resolveGoldAssetPrice(
     });
     if (stk && stk.price > 0) return stk;
 
-    // Fallback to AMFI if not found on exchange
-    if (!isMf) {
+    // Fallback to AMFI if not found on exchange (never for global instruments; for Indian ETFs, only accept AMFI ETF schemes)
+    if (!isMf && !isGlobalGold) {
       const mf = await getOrFetchMfNavWithCache(ctx, name, notes, {
         force,
         knownSchemeCode: schemeCode,
@@ -6541,7 +6624,7 @@ async function resolveGoldAssetPrice(
         knownTicker: ticker,
         statementPrice,
       });
-      if (mf && mf.nav > 0) {
+      if (mf && mf.nav > 0 && (!isEtf || /\b(etf|exchange\s*traded)\b/i.test(mf.schemeName || ""))) {
         return { price: mf.nav, symbol: mf.schemeName, date: mf.date, prevClose: mf.prevNav, schemeCode: mf.schemeCode, isin: mf.isin };
       }
     }
@@ -8789,19 +8872,23 @@ export const internalSyncIntradayStocksJob = internalAction({
       if (!pauseState.isConfirmedOpen) {
         if (marketStatus.currentMinutes >= 555 && marketStatus.currentMinutes <= 930) {
           const ySession = await fetchYahooTradingSession("^NSEI", "Asia/Kolkata", 375);
-          let moved = false;
-          if (ySession.ok && ySession.sessionDateStr === marketStatus.istDateStr) {
-            const nseiMap = await fetchBatchYahooQuotes(["^NSEI"]);
-            const nsei = nseiMap.get("^NSEI");
+          const nseiMap = await fetchBatchYahooQuotes(["^NSEI"]);
+          const nsei = nseiMap.get("^NSEI");
+          // Fail-open: only confirm a holiday pause when we actually obtained a valid quote/session decision
+          if (ySession.ok && nsei && nsei.price > 0) {
             const cachedNsei: any = await ctx.runQuery(internal.investments.internalGetCachedStockPrice, {
               symbol: "^NSEI",
               searchKey: "__benchmark_index_nifty50__",
             });
-            moved = Boolean(nsei && nsei.price > 0 && (!cachedNsei || Math.abs(nsei.price - cachedNsei.price) > 0.01));
-          }
-          const res = await recordHolidayTriggerResult(ctx, `IN_STOCK_${marketStatus.istDateStr}`, moved);
-          if (!moved) {
-            return { skipped: true, reason: `${marketStatus.reason} (confirm ${res.count}/2)` };
+            const moved =
+              ySession.sessionDateStr === marketStatus.istDateStr &&
+              (!cachedNsei || Math.abs(nsei.price - cachedNsei.price) > 0.01);
+            const res = await recordHolidayTriggerResult(ctx, `IN_STOCK_${marketStatus.istDateStr}`, moved);
+            if (!moved) {
+              return { skipped: true, reason: `${marketStatus.reason} (confirm ${res.count}/2)` };
+            }
+          } else {
+            console.warn("[IntradaySync] Holiday decision could not be verified via ^NSEI; failing open and executing sync.");
           }
         } else {
           return { skipped: true, reason: marketStatus.reason };
@@ -8846,7 +8933,7 @@ export const internalSyncGlobalAndCryptoJob = internalAction({
       if (inv.assetType === "crypto") {
         // Crypto is 24/7 — never paused on market holidays
         targetIds.push(inv._id);
-      } else if (inv.assetType === "stocks" && isGlobalEquityInstrument(inv.name, inv.ticker, inv.isin)) {
+      } else if ((inv.assetType === "stocks" || inv.assetType === "gold" || inv.assetType === "mutual_fund") && isGlobalEquityInstrument(inv.name, inv.ticker, inv.isin)) {
         const sym = inv.ticker || inv.name;
         const sched = getGlobalExchangeSchedule(sym);
         const zp = getZonedDateParts(new Date(), sched.timeZone);
@@ -8865,18 +8952,22 @@ export const internalSyncGlobalAndCryptoJob = internalAction({
               const bench = COUNTRY_BENCHMARK_TICKERS[sched.countryCode] || sym;
               const normalDur = getEffectiveExchangeCloseMin(sched, zp.dayOfWeek) - sched.openMin;
               const ySession = await fetchYahooTradingSession(bench, sched.timeZone, normalDur);
-              let moved = false;
-              if (ySession.ok && ySession.sessionDateStr === zp.dateStr) {
-                const qMap = await fetchBatchYahooQuotes([bench], { convertToInr: false });
-                const q = qMap.get(bench.toUpperCase());
+              const qMap = await fetchBatchYahooQuotes([bench], { convertToInr: false });
+              const q = qMap.get(bench.toUpperCase());
+              if (ySession.ok && q && q.price > 0) {
                 const cachedBench: any = await ctx.runQuery(internal.investments.internalGetCachedStockPrice, {
                   symbol: bench.toUpperCase(),
                   searchKey: normalizeStockSearchKey(bench),
                 });
-                moved = Boolean(q && q.price > 0 && (!cachedBench || Math.abs(q.price - cachedBench.price) > 0.01));
+                const moved =
+                  ySession.sessionDateStr === zp.dateStr &&
+                  (!cachedBench || Math.abs(q.price - cachedBench.price) > 0.01);
+                await recordHolidayTriggerResult(ctx, scopeKey, moved);
+                shouldSkipHoliday = !moved;
+              } else {
+                // Fail-open: no proper holiday decision obtained -> execute instead of pausing
+                shouldSkipHoliday = false;
               }
-              await recordHolidayTriggerResult(ctx, scopeKey, moved);
-              shouldSkipHoliday = !moved;
             }
           } else {
             shouldSkipHoliday = false;

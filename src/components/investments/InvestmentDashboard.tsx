@@ -300,7 +300,7 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
       const hasCrypto = currentInvestments.some((i) => i.assetType === 'crypto' && (i.investedAmount > 0 || (i.units && i.units > 0)));
       const intlStockHoldings = currentInvestments.filter(
         (i) =>
-          i.assetType === 'stocks' &&
+          (i.assetType === 'stocks' || i.assetType === 'gold') &&
           isClientGlobalEquity(i.name, i.ticker, i.isin) &&
           (i.investedAmount > 0 || (i.units && i.units > 0))
       );
@@ -325,7 +325,10 @@ export const InvestmentDashboard: React.FC<InvestmentDashboardProps> = ({
 
         if (anyIntlMarketOpen || hasCrypto) {
           const types: string[] = [];
-          if (anyIntlMarketOpen) types.push('stocks');
+          if (anyIntlMarketOpen) {
+            types.push('stocks');
+            if (intlStockHoldings.some((i) => i.assetType === 'gold')) types.push('gold');
+          }
           if (hasCrypto) types.push('crypto');
           syncLiveMarketPricesAction({ assetTypes: types, force: false }).catch(() => {});
         }
