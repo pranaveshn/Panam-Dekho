@@ -18,9 +18,10 @@ const basePassword = Password({
   },
 });
 
-// Wrap via ConvexCredentials so providerDefaults() merges options.authorize with our custom handler
-// instead of overwriting it with basePassword.options.authorize.
+// Wrap via ConvexCredentials while preserving basePassword.options (crypto Scrypt hashSecret/verifySecret,
+// extraProviders, profile, validatePasswordRequirements) so providerDefaults() merges our custom authorize.
 const SecurePassword = ConvexCredentials({
+  ...(basePassword as any).options,
   id: "password",
   authorize: async (params: Record<string, any>, ctx: any) => {
     const flow = params.flow;
