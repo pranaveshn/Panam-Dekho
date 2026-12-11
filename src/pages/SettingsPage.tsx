@@ -21,6 +21,9 @@ import {
   KeyRound,
   Edit2,
   Tag,
+  Mail,
+  Copy,
+  ExternalLink,
 } from 'lucide-react';
 
 interface SettingsPageProps {
@@ -48,6 +51,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [generatedRecoveryKey, setGeneratedRecoveryKey] = useState<string | null>(null);
   const [isGeneratingKey, setIsGeneratingKey] = useState(false);
   const [legalDoc, setLegalDoc] = useState<LegalDocType>(null);
+  const [isSupportOpen, setIsSupportOpen] = useState(false);
+  const [supportCopied, setSupportCopied] = useState(false);
+  const supportEmail = (import.meta.env.VITE_SUPPORT_EMAIL as string | undefined)?.trim() || '';
 
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [selectedCurrency, setSelectedCurrency] = useState(currentCurrency);
@@ -374,12 +380,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           >
             Terms of Service
           </button>
-          <a
-            href="mailto:supportteampanampaaru@gmail.com"
-            className="font-black text-[#121212] hover:text-[#0066FF] underline"
+          <button
+            type="button"
+            onClick={() => {
+              setSupportCopied(false);
+              setIsSupportOpen(true);
+            }}
+            className="font-black text-[#121212] hover:text-[#0066FF] underline cursor-pointer"
           >
             Contact Support
-          </a>
+          </button>
         </div>
       </div>
 
@@ -449,6 +459,77 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           title="YOUR BACKUP RECOVERY KEY"
           onClose={() => setGeneratedRecoveryKey(null)}
         />
+      )}
+
+      {isSupportOpen && (
+        <NeoModal
+          isOpen={isSupportOpen}
+          onClose={() => setIsSupportOpen(false)}
+          title="CONTACT SUPPORT"
+          maxWidth="sm"
+        >
+          <div className="flex flex-col gap-4">
+            <div className="p-3 bg-[#FFFDF5] border-2 border-[#121212] flex items-start gap-2.5">
+              <Mail size={18} className="text-[#0066FF] shrink-0 mt-0.5" strokeWidth={2.5} />
+              <div className="flex flex-col gap-1 min-w-0">
+                <span className="text-xs font-black uppercase tracking-wide text-[#121212]">
+                  Support Email
+                </span>
+                {supportEmail ? (
+                  <span className="text-xs sm:text-sm font-bold text-[#121212] break-all select-all">
+                    {supportEmail}
+                  </span>
+                ) : (
+                  <span className="text-xs font-bold text-neutral-600">
+                    Support email is not configured in this environment.
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {supportEmail && (
+              <div className="flex flex-wrap items-center gap-2">
+                <NeoButton
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(supportEmail);
+                      setSupportCopied(true);
+                      toast.success('Support email copied to clipboard');
+                    } catch {
+                      toast.error('Could not copy email. Please select and copy it manually.');
+                    }
+                  }}
+                  className="flex items-center gap-1.5"
+                >
+                  {supportCopied ? <Check size={14} /> : <Copy size={14} />}
+                  <span>{supportCopied ? 'Copied' : 'Copy Email'}</span>
+                </NeoButton>
+
+                <a
+                  href={`mailto:${supportEmail}?subject=${encodeURIComponent('Panam Dekho Support')}`}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-black uppercase border-2 border-[#121212] bg-white text-[#121212] hover:bg-neutral-100 shadow-neo-sm transition-colors"
+                >
+                  <ExternalLink size={14} />
+                  <span>Open Email App</span>
+                </a>
+              </div>
+            )}
+
+            <div className="pt-2 border-t-2 border-[#121212] flex justify-end">
+              <NeoButton
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setIsSupportOpen(false)}
+              >
+                Close
+              </NeoButton>
+            </div>
+          </div>
+        </NeoModal>
       )}
 
       <LegalModals activeDoc={legalDoc} onClose={() => setLegalDoc(null)} />
