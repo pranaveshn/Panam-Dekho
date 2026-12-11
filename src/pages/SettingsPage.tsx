@@ -517,15 +517,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <ExternalLink size={14} />
                   <span>Open in Gmail</span>
                 </a>
-
-                <a
-                  href={`mailto:${supportEmail}?subject=${encodeURIComponent('Panam Dekho Support')}`}
-                  onClick={() => toast.info('Opening default email app. If nothing opens, use Copy Email or Open in Gmail.')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-black uppercase border-2 border-[#121212] bg-white text-[#121212] hover:bg-neutral-100 shadow-neo-sm transition-colors"
-                >
-                  <Mail size={14} />
-                  <span>Mail App</span>
-                </a>
               </div>
             )}
 
