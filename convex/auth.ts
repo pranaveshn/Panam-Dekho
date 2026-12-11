@@ -62,6 +62,17 @@ const SecurePassword = {
       return await basePassword.authorize({ ...params, email: normEmail }, ctx);
     } catch (err: any) {
       const msg = String(err?.message || "");
+      if (flow === "signIn" && msg.includes("InvalidAccountId")) {
+        const { conflict } = await ctx.runQuery(internal.authSecurity.checkEmailConflictForSignUp, {
+          email: normEmail,
+        });
+        if (conflict === "google") {
+          throw new ConvexError("This email is registered with Google. Please continue with Google.");
+        }
+        if (conflict === null) {
+          throw new ConvexError("NEW_USER_ACCOUNT_NOT_FOUND");
+        }
+      }
       if (msg.includes("InvalidSecret") || msg.includes("InvalidAccountId") || msg.includes("Invalid credentials")) {
         throw new ConvexError("Incorrect email or password.");
       }

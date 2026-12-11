@@ -5,6 +5,7 @@ import { api } from '../../../convex/_generated/api';
 import { BrandLogo } from '../layout/BrandLogo';
 import { NeoButton } from '../ui/NeoButton';
 import { NeoInput } from '../ui/NeoInput';
+import { NeoModal } from '../ui/NeoModal';
 import { TurnstileWidget } from './TurnstileWidget';
 import { RecoveryKeyModal } from './RecoveryKeyModal';
 import { LegalModals, LegalDocType } from '../legal/LegalModals';
@@ -27,6 +28,7 @@ import {
   Smartphone,
   ShieldCheck,
   HelpCircle,
+  UserPlus,
 } from 'lucide-react';
 import { formatUserError } from '../../utils/errorUtils';
 
@@ -80,6 +82,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
   const [rotatedRecoveryKey, setRotatedRecoveryKey] = useState<string | null>(null);
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
   const [legalDoc, setLegalDoc] = useState<LegalDocType>(null);
+  const [showNewUserModal, setShowNewUserModal] = useState(false);
 
   const hasTurnstileConfigured = Boolean((import.meta.env.VITE_TURNSTILE_SITE_KEY as string | undefined)?.trim());
   const passwordStrength = checkPasswordStrength(password, email);
@@ -199,6 +202,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
         } catch { }
       }
       resetTurnstile();
+      const rawErr = String((err as { data?: unknown })?.data ?? (err as { message?: unknown })?.message ?? err ?? '');
+      if (authMode === 'signIn' && rawErr.includes('NEW_USER_ACCOUNT_NOT_FOUND')) {
+        setShowNewUserModal(true);
+        setLoading(false);
+        return;
+      }
       setError(formatUserError(err, 'Authentication failed. Please check your credentials.'));
       setLoading(false);
     }
@@ -642,6 +651,58 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
       </footer>
 
       <LegalModals activeDoc={legalDoc} onClose={() => setLegalDoc(null)} />
+
+      <NeoModal
+        isOpen={showNewUserModal}
+        onClose={() => setShowNewUserModal(false)}
+        maxWidth="sm"
+        title={
+          <>
+            <UserPlus size={18} strokeWidth={2.5} />
+            <span>New User! Create a New Account</span>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-4">
+          <div className="p-3 bg-[#FFFDF5] border-2 border-[#121212] shadow-neo-sm">
+            <span className="text-[10px] font-black uppercase tracking-wider text-neutral-600 block mb-1">
+              Email Entered
+            </span>
+            <p className="text-sm font-black text-[#121212] break-all">
+              {email.trim().toLowerCase()}
+            </p>
+          </div>
+
+          <p className="text-xs sm:text-sm font-bold text-[#121212] leading-relaxed">
+            No Panam Dekho account exists for this email yet. Click{' '}
+            <strong className="font-black">Create Account</strong> to set up your new account with this email pre-filled.
+          </p>
+
+          <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+            <NeoButton
+              type="button"
+              variant="secondary"
+              size="md"
+              isFullWidth
+              onClick={() => {
+                setShowNewUserModal(false);
+                switchMode('signUp');
+              }}
+            >
+              Create Account
+            </NeoButton>
+            <NeoButton
+              type="button"
+              variant="outline"
+              size="md"
+              isFullWidth
+              onClick={() => setShowNewUserModal(false)}
+            >
+              Try Different Email
+            </NeoButton>
+          </div>
+        </div>
+      </NeoModal>
 
       {rotatedRecoveryKey && (
         <RecoveryKeyModal
