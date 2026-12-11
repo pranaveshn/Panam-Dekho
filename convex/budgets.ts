@@ -253,6 +253,13 @@ export const update = mutation({
       throw new Error("Budget limit must be at least 1");
     }
 
+    if (args.sourceWalletId) {
+      const wallet = await ctx.db.get(args.sourceWalletId);
+      if (!wallet || wallet.userId !== userId) {
+        throw new Error("Source wallet not found or unauthorized");
+      }
+    }
+
     const isRecurring = args.isRecurring !== undefined ? args.isRecurring : (args.recurrence !== 'one_time');
 
     const newInitialLoadedAmount = args.initialLoadedAmount ?? budget.initialLoadedAmount;

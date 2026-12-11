@@ -314,7 +314,7 @@ export const remove = mutation({
     // Revert wallet impact before deleting
     if (tx.walletId) {
       const wallet = await ctx.db.get(tx.walletId);
-      if (wallet) {
+      if (wallet && wallet.userId === userId) {
         const now = Date.now();
         if (tx.type === "expense") {
           await ctx.db.patch(tx.walletId, {
@@ -332,7 +332,7 @@ export const remove = mutation({
             balance: cleanBalance(wallet.balance + tx.amount),
             updatedAt: now,
           });
-          if (destWallet) {
+          if (destWallet && destWallet.userId === userId) {
             await ctx.db.patch(tx.transferToWalletId, {
               balance: cleanBalance(destWallet.balance - tx.amount),
               updatedAt: now,

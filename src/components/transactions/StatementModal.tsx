@@ -118,6 +118,8 @@ export const StatementModal: React.FC<StatementModalProps> = ({
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
 
+    const safeCurrencySymbol = escapeHtml(currencySymbol);
+
     const statementHtml = `
       <!DOCTYPE html>
       <html>
@@ -239,7 +241,7 @@ export const StatementModal: React.FC<StatementModalProps> = ({
           <div style="text-align: right;">
             <div class="statement-badge">ACCOUNT STATEMENT</div>
             <div style="font-size: 11px; font-weight: bold; margin-top: 8px; font-family: monospace;">
-              Period: ${startDateStr || 'All Time'} to ${endDateStr}<br />
+              Period: ${escapeHtml(startDateStr || 'All Time')} to ${escapeHtml(endDateStr)}<br />
               Generated: ${new Date().toLocaleString()}
             </div>
           </div>
@@ -248,19 +250,19 @@ export const StatementModal: React.FC<StatementModalProps> = ({
         <div class="account-summary-grid">
           <div class="summary-card">
             <div class="summary-label">Opening Balance</div>
-            <div class="summary-value">${formatCurrency(openingBalance, currencySymbol, 2, 2)}</div>
+            <div class="summary-value">${formatCurrency(openingBalance, safeCurrencySymbol, 2, 2)}</div>
           </div>
           <div class="summary-card">
             <div class="summary-label">Total Deposits (+)</div>
-            <div class="summary-value text-green">+${currencySymbol}${totalCredits.toLocaleString(undefined, { minimumFractionDigits: 2 })}</div>
+            <div class="summary-value text-green">+${safeCurrencySymbol}${totalCredits.toLocaleString(undefined, { minimumFractionDigits: 2 })}</div>
           </div>
           <div class="summary-card">
             <div class="summary-label">Total Outflow (-)</div>
-            <div class="summary-value text-red">-${currencySymbol}${totalDebits.toLocaleString(undefined, { minimumFractionDigits: 2 })}</div>
+            <div class="summary-value text-red">-${safeCurrencySymbol}${totalDebits.toLocaleString(undefined, { minimumFractionDigits: 2 })}</div>
           </div>
           <div class="summary-card" style="border: 2.5px solid #058f4c; background: #f0fdf4;">
             <div class="summary-label" style="color: #058f4c; font-weight: 900;">Closing Net Balance</div>
-            <div class="summary-value text-green" style="font-size: 20px;"><strong>${formatCurrency(closingBalance, currencySymbol, 2, 2)}</strong></div>
+            <div class="summary-value text-green" style="font-size: 20px;"><strong>${formatCurrency(closingBalance, safeCurrencySymbol, 2, 2)}</strong></div>
           </div>
         </div>
 
@@ -280,12 +282,12 @@ export const StatementModal: React.FC<StatementModalProps> = ({
               startDateStr
                 ? `
               <tr style="background-color: #fff9db;">
-                <td class="mono">${startDateStr}</td>
+                <td class="mono">${escapeHtml(startDateStr)}</td>
                 <td class="mono">OPENING</td>
                 <td><strong>Opening Balance Brought Forward</strong></td>
                 <td class="text-right">-</td>
                 <td class="text-right">-</td>
-                <td class="text-right mono"><strong>${formatCurrency(openingBalance, currencySymbol, 2, 2)}</strong></td>
+                <td class="text-right mono"><strong>${formatCurrency(openingBalance, safeCurrencySymbol, 2, 2)}</strong></td>
               </tr>
             `
                 : ''
@@ -300,9 +302,9 @@ export const StatementModal: React.FC<StatementModalProps> = ({
                   <strong>${escapeHtml(row.title)}</strong>
                   <div style="font-size: 10px; color: #666;">${escapeHtml(row.category)}${row.notes ? ' · ' + escapeHtml(row.notes) : ''}</div>
                 </td>
-                <td class="text-right mono text-red">${row.debit ? '-' + currencySymbol + row.debit.toLocaleString(undefined, { minimumFractionDigits: 2 }) : '-'}</td>
-                <td class="text-right mono text-green">${row.credit ? '+' + currencySymbol + row.credit.toLocaleString(undefined, { minimumFractionDigits: 2 }) : '-'}</td>
-                <td class="text-right mono"><strong>${formatCurrency(row.balanceAfter, currencySymbol, 2, 2)}</strong></td>
+                <td class="text-right mono text-red">${row.debit ? '-' + safeCurrencySymbol + row.debit.toLocaleString(undefined, { minimumFractionDigits: 2 }) : '-'}</td>
+                <td class="text-right mono text-green">${row.credit ? '+' + safeCurrencySymbol + row.credit.toLocaleString(undefined, { minimumFractionDigits: 2 }) : '-'}</td>
+                <td class="text-right mono"><strong>${formatCurrency(row.balanceAfter, safeCurrencySymbol, 2, 2)}</strong></td>
               </tr>
             `
               )

@@ -264,6 +264,15 @@ export const updateSettings = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
 
+    const currency = args.currency.trim().toUpperCase();
+    const currencySymbol = args.currencySymbol.trim();
+    if (!currency || currency.length > 8 || !currencySymbol || currencySymbol.length > 8) {
+      throw new Error("Invalid currency configuration");
+    }
+    if (!Number.isInteger(args.monthStartDay) || args.monthStartDay < 1 || args.monthStartDay > 28) {
+      throw new Error("Month start day must be between 1 and 28");
+    }
+
     const existing = await ctx.db
       .query("userSettings")
       .withIndex("by_user", (q) => q.eq("userId", userId))
@@ -271,8 +280,8 @@ export const updateSettings = mutation({
 
     if (existing) {
       await ctx.db.patch(existing._id, {
-        currency: args.currency,
-        currencySymbol: args.currencySymbol,
+        currency,
+        currencySymbol,
         monthStartDay: args.monthStartDay,
         budgetRollover: args.budgetRollover,
         updatedAt: Date.now(),
@@ -280,8 +289,8 @@ export const updateSettings = mutation({
     } else {
       await ctx.db.insert("userSettings", {
         userId,
-        currency: args.currency,
-        currencySymbol: args.currencySymbol,
+        currency,
+        currencySymbol,
         monthStartDay: args.monthStartDay,
         budgetRollover: args.budgetRollover,
         updatedAt: Date.now(),
