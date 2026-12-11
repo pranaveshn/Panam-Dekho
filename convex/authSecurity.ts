@@ -33,21 +33,21 @@ export function normalizeEmail(email: string): string {
  */
 export function validatePasswordStrength(password: string, email?: string): void {
   if (!password || typeof password !== "string") {
-    throw new Error("Password is required.");
+    throw new ConvexError("Password is required.");
   }
   if (password.length < 10) {
-    throw new Error("Password must be at least 10 characters long.");
+    throw new ConvexError("Password must be at least 10 characters long.");
   }
   if (password.length > 128) {
-    throw new Error("Password must be 128 characters or fewer.");
+    throw new ConvexError("Password must be 128 characters or fewer.");
   }
   const lower = password.toLowerCase();
   if (COMMON_WEAK_PASSWORDS.has(lower)) {
-    throw new Error("This password is too common. Please choose a stronger, unique password.");
+    throw new ConvexError("This password is too common. Please choose a stronger, unique password.");
   }
   // Reject all-identical characters (e.g. "aaaaaaaaaa")
   if (/^(.)\1+$/.test(password)) {
-    throw new Error("Password cannot be a single repeated character.");
+    throw new ConvexError("Password cannot be a single repeated character.");
   }
   // Reject simple sequential digits/letters
   if (
@@ -55,16 +55,16 @@ export function validatePasswordStrength(password: string, email?: string): void
     "98765432109876543210".includes(lower) ||
     "abcdefghijklmnopqrstuvwxyz".includes(lower)
   ) {
-    throw new Error("Password cannot be a simple sequence.");
+    throw new ConvexError("Password cannot be a simple sequence.");
   }
   if (email) {
     const normEmail = normalizeEmail(email);
     const localPart = normEmail.split("@")[0] || "";
     if (normEmail && lower.includes(normEmail)) {
-      throw new Error("Password cannot contain your email address.");
+      throw new ConvexError("Password cannot contain your email address.");
     }
     if (localPart.length >= 4 && lower.includes(localPart)) {
-      throw new Error("Password cannot contain your email username.");
+      throw new ConvexError("Password cannot contain your email username.");
     }
   }
 }
@@ -403,7 +403,7 @@ export const recoverPasswordWithKey = action({
   },
   handler: async (ctx, args) => {
     if (!args.gateToken) {
-      throw new Error("Security verification required. Please try again.");
+      throw new ConvexError("Security verification required. Please try again.");
     }
     const tokenHash = await sha256Hex(args.gateToken);
     const gateOk = await ctx.runMutation(internal.authSecurity.consumeGateToken, {
@@ -411,7 +411,7 @@ export const recoverPasswordWithKey = action({
       flow: "reset",
     });
     if (!gateOk) {
-      throw new Error("Security verification expired or invalid. Please submit again.");
+      throw new ConvexError("Security verification expired or invalid. Please submit again.");
     }
 
     const normEmail = normalizeEmail(args.email);

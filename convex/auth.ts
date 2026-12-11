@@ -1,4 +1,5 @@
 import Google from "@auth/core/providers/google";
+import { ConvexCredentials } from "@convex-dev/auth/providers/ConvexCredentials";
 import { Password } from "@convex-dev/auth/providers/Password";
 import { convexAuth } from "@convex-dev/auth/server";
 import { ConvexError } from "convex/values";
@@ -17,17 +18,19 @@ const basePassword = Password({
   },
 });
 
-const SecurePassword = {
-  ...basePassword,
+// Wrap via ConvexCredentials so providerDefaults() merges options.authorize with our custom handler
+// instead of overwriting it with basePassword.options.authorize.
+const SecurePassword = ConvexCredentials({
+  id: "password",
   authorize: async (params: Record<string, any>, ctx: any) => {
     const flow = params.flow;
     if (flow !== "signIn" && flow !== "signUp") {
-      throw new Error("Unsupported authentication flow.");
+      throw new ConvexError("Unsupported authentication flow.");
     }
 
     const gateToken = typeof params.gateToken === "string" ? params.gateToken : "";
     if (!gateToken) {
-      throw new Error("Security verification required. Please refresh and try again.");
+      throw new ConvexError("Security verification required. Please refresh and try again.");
     }
 
     const tokenHash = await sha256Hex(gateToken);
@@ -36,20 +39,31 @@ const SecurePassword = {
       flow,
     });
     if (!gateOk) {
-      throw new Error("Security verification expired or invalid. Please try again.");
+      throw new ConvexError("Security verification expired or invalid. Please try again.");
     }
 
     const normEmail = normalizeEmail(String(params.email ?? ""));
     if (!normEmail || !normEmail.includes("@")) {
-      throw new Error("Please enter a valid email address.");
+      throw new ConvexError("Please enter a valid email address.");
     }
 
-    if (flow === "signUp") {
-      validatePasswordStrength(String(params.password ?? ""), normEmail);
+    const { conflict } = await ctx.runQuery(internal.authSecurity.checkEmailConflictForSignUp, {
+      email: normEmail,
+    });
 
-      const { conflict } = await ctx.runQuery(internal.authSecurity.checkEmailConflictForSignUp, {
-        email: normEmail,
-      });
+    if (flow === "signIn") {
+      // Verify email existence in Convex DB first before checking password
+      if (conflict === null) {
+        throw new ConvexError("NEW_USER_ACCOUNT_NOT_FOUND");
+      }
+      if (conflict === "google") {
+        throw new ConvexError("This email is registered with Google. Please continue with Google.");
+      }
+      if (typeof params.password !== "string" || !params.password) {
+        throw new ConvexError("Please enter your password.");
+      }
+    } else {
+      validatePasswordStrength(String(params.password ?? ""), normEmail);
       if (conflict === "google") {
         throw new ConvexError("This email is already registered with Google. Please sign in with Google.");
       }
@@ -58,31 +72,39 @@ const SecurePassword = {
       }
     }
 
+    const delegateAuthorize = (basePassword as any).options?.authorize;
+    if (typeof delegateAuthorize !== "function") {
+      throw new ConvexError("Authentication service configuration error.");
+    }
+
     try {
-      return await basePassword.authorize({ ...params, email: normEmail }, ctx);
+      return await delegateAuthorize({ ...params, email: normEmail }, ctx);
     } catch (err: any) {
-      const msg = String(err?.message || "");
-      if (flow === "signIn" && msg.includes("InvalidAccountId")) {
-        const { conflict } = await ctx.runQuery(internal.authSecurity.checkEmailConflictForSignUp, {
-          email: normEmail,
-        });
-        if (conflict === "google") {
-          throw new ConvexError("This email is registered with Google. Please continue with Google.");
-        }
-        if (conflict === null) {
-          throw new ConvexError("NEW_USER_ACCOUNT_NOT_FOUND");
-        }
+      if (err instanceof ConvexError) {
+        throw err;
       }
-      if (msg.includes("InvalidSecret") || msg.includes("InvalidAccountId") || msg.includes("Invalid credentials")) {
+      const msg = String(err?.message || "");
+      if (msg.includes("TooManyFailedAttempts")) {
+        throw new ConvexError(
+          "Too many failed sign-in attempts. Please wait a few minutes or reset your password."
+        );
+      }
+      if (msg.includes("InvalidSecret")) {
+        throw new ConvexError("Incorrect password. Please try again or use Forgot password.");
+      }
+      if (flow === "signIn" && msg.includes("InvalidAccountId")) {
+        throw new ConvexError("NEW_USER_ACCOUNT_NOT_FOUND");
+      }
+      if (msg.includes("Invalid credentials")) {
         throw new ConvexError("Incorrect email or password.");
       }
       if (msg.includes("already exists")) {
         throw new ConvexError("An account with this email already exists. Please sign in instead.");
       }
-      throw err;
+      throw new ConvexError("Authentication failed. Please check your credentials.");
     }
   },
-};
+});
 
 export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
   providers: [
