@@ -4952,7 +4952,7 @@ async function getOrFetchMfNavWithCache(
     const resolvedCode = amfi.schemeCode || knownCode || 0;
     const amfiDate = amfi.date || expectedDate;
     let resolvedPrevNav = amfi.prevNav;
-    if ((!resolvedPrevNav || resolvedPrevNav <= 0) && cached?.nav && cached.nav > 0 && cached.navDate && cached.navDate !== amfiDate) {
+    if ((!resolvedPrevNav || resolvedPrevNav <= 0) && cached?.nav && cached.nav > 0 && cached.navDate && parseNavDateToMs(cached.navDate) !== parseNavDateToMs(amfiDate)) {
       resolvedPrevNav = cached.nav;
     }
     if ((!resolvedPrevNav || resolvedPrevNav <= 0) && resolvedCode > 0) {
@@ -5367,7 +5367,7 @@ async function runAllInvestedMfSchemesSync(ctx: any, logTag: string): Promise<{ 
         if (navChanged) {
           const derivedPrevNav =
             amfi.prevNav ??
-            (amfi.date && cached?.navDate && cached.navDate !== amfi.date && cached.nav > 0 ? cached.nav : undefined);
+            (amfi.date && cached?.navDate && parseNavDateToMs(cached.navDate) !== parseNavDateToMs(amfi.date) && cached.nav > 0 ? cached.nav : undefined);
           await ctx.runMutation(internal.investments.internalUpsertMfNavCache, {
             isin: amfi.isin || scheme.isin,
             schemeCode: amfi.schemeCode || scheme.schemeCode || 0,
