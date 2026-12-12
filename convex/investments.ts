@@ -3047,6 +3047,74 @@ let amfiFetchPromise: Promise<{
 
 const AMFI_CACHE_DURATION_MS = 15 * 60 * 1000; // 15 min cache for fast responsiveness
 
+async function fetchMfNavInBulkTable(now: number): Promise<{
+  timestamp: number;
+  isinMap: Map<string, AmfiTableEntry>;
+  codeMap: Map<number, AmfiTableEntry>;
+  entries: AmfiTableEntry[];
+} | null> {
+  try {
+    const latestRes = await fetch("https://mfnav.in/api/date/latest", {
+      headers: AMFI_CLEAN_HEADERS,
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!latestRes.ok) return null;
+    const latestJson: any = await latestRes.json();
+    const latestDate = typeof latestJson?.latest_nav_date === "string" ? latestJson.latest_nav_date.trim() : "";
+    if (!latestDate) return null;
+
+    const isinMap = new Map<string, AmfiTableEntry>();
+    const codeMap = new Map<number, AmfiTableEntry>();
+    const entries: AmfiTableEntry[] = [];
+    const PAGE_SIZE = 10000;
+
+    for (let page = 1; page <= 5; page++) {
+      const pageRes = await fetch(
+        `https://mfnav.in/api/date/${encodeURIComponent(latestDate)}?page_size=${PAGE_SIZE}&page=${page}`,
+        { headers: AMFI_CLEAN_HEADERS, signal: AbortSignal.timeout(10000) }
+      );
+      if (!pageRes.ok) break;
+      const pageJson: any = await pageRes.json();
+      const rows: any[] = Array.isArray(pageJson?.data) ? pageJson.data : [];
+      const navDate = typeof pageJson?.nav_date === "string" && pageJson.nav_date ? pageJson.nav_date : latestDate;
+
+      for (const row of rows) {
+        const code = typeof row?.scheme_code === "number" ? row.scheme_code : parseInt(String(row?.scheme_code || ""), 10);
+        const nav = typeof row?.nav === "number" ? row.nav : parseFloat(String(row?.nav || ""));
+        const fullName = typeof row?.scheme_name === "string" ? row.scheme_name.trim() : "";
+        if (isNaN(code) || code <= 0 || isNaN(nav) || nav <= 0 || !fullName) continue;
+
+        const primaryIsin = typeof row?.isin === "string" && row.isin.trim() && row.isin.trim() !== "-" ? row.isin.trim().toUpperCase() : "";
+        const entry: AmfiTableEntry = {
+          code,
+          isin: primaryIsin,
+          name: fullName,
+          baseName: fullName,
+          amc: typeof row?.fund_house === "string" ? row.fund_house.replace(/Mutual Fund$/i, "").trim() : "",
+          category: typeof row?.sub_category === "string" && row.sub_category ? row.sub_category : (typeof row?.category === "string" ? row.category : ""),
+          nav,
+          date: navDate,
+          isDirect: /direct/i.test(fullName),
+          isGrowth: /growth/i.test(fullName),
+        };
+        codeMap.set(code, entry);
+        if (primaryIsin) isinMap.set(primaryIsin, entry);
+        entries.push(entry);
+      }
+
+      const total = typeof pageJson?.total === "number" ? pageJson.total : rows.length;
+      if (entries.length >= total || rows.length < PAGE_SIZE) break;
+    }
+
+    if (entries.length === 0) return null;
+    console.log(`[MFNAV Bulk] Loaded ${entries.length} schemes for ${latestDate} as AMFI fallback.`);
+    return { timestamp: now, isinMap, codeMap, entries };
+  } catch (err) {
+    console.warn("[MFNAV Bulk] Error fetching bulk date feed:", err);
+    return null;
+  }
+}
+
 export async function getAmfiOfficialNavTable(): Promise<{
   isinMap: Map<string, AmfiTableEntry>;
   codeMap: Map<number, AmfiTableEntry>;
@@ -3079,7 +3147,14 @@ export async function getAmfiOfficialNavTable(): Promise<{
           signal: AbortSignal.timeout(10000),
         });
       }
-      if (!res || !res.ok) return amfiTableCache;
+      if (!res || !res.ok) {
+        const bulkFallback = await fetchMfNavInBulkTable(now);
+        if (bulkFallback) {
+          amfiTableCache = bulkFallback;
+          return amfiTableCache;
+        }
+        return amfiTableCache;
+      }
 
       const text = await res.text();
       const lines = text.split("\n");
@@ -3171,10 +3246,19 @@ export async function getAmfiOfficialNavTable(): Promise<{
 
       if (entries.length > 0) {
         amfiTableCache = { timestamp: now, isinMap, codeMap, entries };
+        return amfiTableCache;
+      }
+      const bulkFallback = await fetchMfNavInBulkTable(now);
+      if (bulkFallback) {
+        amfiTableCache = bulkFallback;
       }
       return amfiTableCache;
     } catch (err) {
       console.warn("[AMFI] Error fetching live NAVAll.txt from AMFI:", err);
+      const bulkFallback = await fetchMfNavInBulkTable(now);
+      if (bulkFallback) {
+        amfiTableCache = bulkFallback;
+      }
       return amfiTableCache;
     } finally {
       amfiFetchPromise = null;
@@ -3182,6 +3266,30 @@ export async function getAmfiOfficialNavTable(): Promise<{
   })();
 
   return amfiFetchPromise;
+}
+
+async function fetchFromMfNavIn(
+  codeOrIsin: string | number
+): Promise<{ nav: number; date: string; schemeName: string; schemeCode?: number; isin?: string } | null> {
+  try {
+    const res = await fetch(`https://mfnav.in/api/funds/${encodeURIComponent(String(codeOrIsin).trim())}`, {
+      headers: AMFI_CLEAN_HEADERS,
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!res.ok) return null;
+    const data: any = await res.json();
+    const navNum = typeof data?.latest_nav === "number" ? data.latest_nav : parseFloat(String(data?.latest_nav || ""));
+    if (isNaN(navNum) || navNum <= 0) return null;
+    return {
+      nav: navNum,
+      date: typeof data?.latest_nav_date === "string" ? data.latest_nav_date : "",
+      schemeName: typeof data?.scheme_name === "string" ? data.scheme_name : "",
+      schemeCode: typeof data?.scheme_code === "number" && data.scheme_code > 0 ? data.scheme_code : undefined,
+      isin: typeof data?.isin === "string" && data.isin ? data.isin : undefined,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchMfNav(
@@ -3200,10 +3308,42 @@ export async function fetchMfNav(
   const codeNum = knownSchemeCode && knownSchemeCode > 0 ? knownSchemeCode : explicitSchemeMatch ? parseInt(explicitSchemeMatch[1], 10) : undefined;
   const now = Date.now();
 
-  // 1. Instant Fast-Path: If scheme code is known, query high-speed mirror first (<200ms).
-  // IMPORTANT: Reject defunct / discontinued schemes whose latest NAV is older than 45 days,
-  // or schemes whose name or NAV drastically mismatches the query!
+  // 1. Official AMFI Fast-Path: If scheme code is known, check official AMFI NAVAll.txt first
+  // (guaranteed latest published NAVs), falling back to api.mfapi.in only if AMFI is missing or lagging.
   if (codeNum && codeNum > 0) {
+    let amfiFallbackMatch: { nav: number; date: string; schemeName: string; schemeCode: number; isin?: string; dateMs: number } | null = null;
+    try {
+      const amfiTable = await getAmfiOfficialNavTable();
+      const amfiMatch = amfiTable?.codeMap.get(codeNum) || (isin ? amfiTable?.isinMap.get(isin.toUpperCase()) : null) || null;
+      if (amfiMatch) {
+        const dateMs = parseNavDateToMs(amfiMatch.date);
+        const isDead = dateMs > 0 && (now - dateMs) > 45 * 24 * 60 * 60 * 1000;
+        const isCompatible = isMfCandidateCompatible(amfiMatch.name, name);
+        const priceDriftOk = !statementPrice || statementPrice <= 0 || (amfiMatch.nav / statementPrice >= 0.1 && amfiMatch.nav / statementPrice <= 10.0);
+        if (!isDead && isCompatible && priceDriftOk) {
+          const expectedDate = getLatestExpectedMfNavDate();
+          const expectedDateMs = expectedDate ? parseNavDateToMs(expectedDate) : 0;
+          if (!expectedDateMs || dateMs >= expectedDateMs) {
+            return {
+              nav: amfiMatch.nav,
+              date: amfiMatch.date,
+              schemeName: amfiMatch.name,
+              schemeCode: amfiMatch.code,
+              isin: amfiMatch.isin || isin,
+            };
+          }
+          amfiFallbackMatch = {
+            nav: amfiMatch.nav,
+            date: amfiMatch.date,
+            schemeName: amfiMatch.name,
+            schemeCode: amfiMatch.code,
+            isin: amfiMatch.isin || isin,
+            dateMs,
+          };
+        }
+      }
+    } catch {}
+
     try {
       const latestRes = await fetch(`https://api.mfapi.in/mf/${codeNum}/latest`, {
         headers: AMFI_CLEAN_HEADERS,
@@ -3219,8 +3359,9 @@ export async function fetchMfNav(
           const isDead = dateMs > 0 && (now - dateMs) > 45 * 24 * 60 * 60 * 1000;
           const isCompatible = isMfCandidateCompatible(candSchemeName, name);
           const priceDriftOk = !statementPrice || statementPrice <= 0 || (navNum / statementPrice >= 0.1 && navNum / statementPrice <= 10.0);
+          const isNewerThanAmfi = !amfiFallbackMatch || (dateMs > amfiFallbackMatch.dateMs);
 
-          if (!isNaN(navNum) && navNum > 0 && !isDead && isCompatible && priceDriftOk) {
+          if (!isNaN(navNum) && navNum > 0 && !isDead && isCompatible && priceDriftOk && isNewerThanAmfi) {
             return {
               nav: navNum,
               date: latest.date || "",
@@ -3228,33 +3369,44 @@ export async function fetchMfNav(
               schemeCode: codeNum,
               isin: details.meta?.isin_growth || isin,
             };
-          } else {
+          } else if (!isCompatible || !priceDriftOk) {
             console.warn(`[fetchMfNav] Candidate code ${codeNum} (${candSchemeName}) failed compatibility check with "${name}". Falling through to table search.`);
           }
         }
       }
     } catch {}
 
-    // Fallback to official AMFI master feed if direct mirror failed
+    // Fallback 2: mfnav.in (120 RPM official AMFI-synced mirror) if api.mfapi.in missed or was not newer
     try {
-      const amfiTable = await getAmfiOfficialNavTable();
-      const amfiMatch = amfiTable?.codeMap.get(codeNum) || (isin ? amfiTable?.isinMap.get(isin.toUpperCase()) : null) || null;
-      if (amfiMatch) {
-        const dateMs = parseNavDateToMs(amfiMatch.date);
+      const mfnav = await fetchFromMfNavIn(codeNum);
+      if (mfnav) {
+        const candSchemeName = mfnav.schemeName || name;
+        const dateMs = parseNavDateToMs(mfnav.date);
         const isDead = dateMs > 0 && (now - dateMs) > 45 * 24 * 60 * 60 * 1000;
-        const isCompatible = isMfCandidateCompatible(amfiMatch.name, name);
-        const priceDriftOk = !statementPrice || statementPrice <= 0 || (amfiMatch.nav / statementPrice >= 0.1 && amfiMatch.nav / statementPrice <= 10.0);
-        if (!isDead && isCompatible && priceDriftOk) {
+        const isCompatible = isMfCandidateCompatible(candSchemeName, name);
+        const priceDriftOk = !statementPrice || statementPrice <= 0 || (mfnav.nav / statementPrice >= 0.1 && mfnav.nav / statementPrice <= 10.0);
+        const isNewerThanAmfi = !amfiFallbackMatch || (dateMs > amfiFallbackMatch.dateMs);
+        if (!isDead && isCompatible && priceDriftOk && isNewerThanAmfi) {
           return {
-            nav: amfiMatch.nav,
-            date: amfiMatch.date,
-            schemeName: amfiMatch.name,
-            schemeCode: amfiMatch.code,
-            isin: amfiMatch.isin || isin,
+            nav: mfnav.nav,
+            date: mfnav.date,
+            schemeName: candSchemeName,
+            schemeCode: mfnav.schemeCode || codeNum,
+            isin: mfnav.isin || isin,
           };
         }
       }
     } catch {}
+
+    if (amfiFallbackMatch) {
+      return {
+        nav: amfiFallbackMatch.nav,
+        date: amfiFallbackMatch.date,
+        schemeName: amfiFallbackMatch.schemeName,
+        schemeCode: amfiFallbackMatch.schemeCode,
+        isin: amfiFallbackMatch.isin,
+      };
+    }
   }
 
   // 1.5. ISIN Fast-Path: If ISIN is known (e.g. INF204KC1D65), lookup directly in AMFI table OR mfapi.in ISIN search
@@ -3334,7 +3486,25 @@ export async function fetchMfNav(
         }
       }
     } catch {}
-    // Fallback 2: Captnemo Kuvera-backed ISIN lookup
+    // Fallback 2: mfnav.in exact ISIN lookup (120 RPM)
+    try {
+      const mfnav = await fetchFromMfNavIn(isin.trim().toUpperCase());
+      if (mfnav) {
+        const dateMs = parseNavDateToMs(mfnav.date);
+        const isDead = dateMs > 0 && (now - dateMs) > 45 * 24 * 60 * 60 * 1000;
+        if (!isDead) {
+          return {
+            nav: mfnav.nav,
+            date: mfnav.date,
+            schemeName: mfnav.schemeName || name,
+            schemeCode: mfnav.schemeCode,
+            isin: mfnav.isin || isin,
+          };
+        }
+      }
+    } catch {}
+
+    // Fallback 3: Captnemo Kuvera-backed ISIN lookup
     try {
       const capRes = await fetch(
         `https://mf.captnemo.in/nav/${encodeURIComponent(isin.trim().toUpperCase())}`,
@@ -3453,6 +3623,27 @@ export async function fetchMfNav(
           }
         } catch { }
         if (candidateMap.size >= 15) break;
+      }
+
+      if (candidateMap.size === 0 && baseQuery.length >= 3) {
+        try {
+          const mfnavSearchRes = await fetch(
+            `https://mfnav.in/api/funds/search?q=${encodeURIComponent(compoundSpaced || baseQuery)}`,
+            { headers: AMFI_CLEAN_HEADERS, signal: AbortSignal.timeout(4000) }
+          );
+          if (mfnavSearchRes.ok) {
+            const mfnavJson: any = await mfnavSearchRes.json();
+            const list: any[] = Array.isArray(mfnavJson?.results) ? mfnavJson.results : [];
+            for (const item of list) {
+              if (item.scheme_code && !candidateMap.has(item.scheme_code)) {
+                candidateMap.set(item.scheme_code, {
+                  schemeCode: item.scheme_code,
+                  schemeName: item.scheme_name || "",
+                });
+              }
+            }
+          }
+        } catch {}
       }
 
       if (candidateMap.size > 0) {
@@ -3663,6 +3854,38 @@ export const internalUpsertMfNavCache = internalMutation({
   },
   handler: async (ctx, args) => {
     const now = Date.now();
+    const incomingDateMs = args.navDate ? parseNavDateToMs(args.navDate) : 0;
+
+    const patchExisting = async (existing: any) => {
+      const existingDateMs = existing.navDate ? parseNavDateToMs(existing.navDate) : 0;
+      // Never overwrite a newer NAV with an older date from a lagging mirror
+      if (existing.nav > 0 && existingDateMs > 0 && incomingDateMs > 0 && incomingDateMs < existingDateMs) {
+        await ctx.db.patch(existing._id, {
+          isin: args.isin || existing.isin,
+          schemeCode: args.schemeCode > 0 ? args.schemeCode : existing.schemeCode,
+          searchKey: args.searchKey || existing.searchKey,
+          lastFetchedAt: now,
+        });
+        return existing._id;
+      }
+
+      const resolvedPrevNav =
+        args.prevNav ??
+        (args.navDate && existing.navDate !== args.navDate && existingDateMs !== incomingDateMs && existing.nav > 0
+          ? existing.nav
+          : existing.prevNav);
+      await ctx.db.patch(existing._id, {
+        isin: args.isin || existing.isin,
+        schemeCode: args.schemeCode > 0 ? args.schemeCode : existing.schemeCode,
+        schemeName: args.schemeName,
+        nav: args.nav,
+        navDate: args.navDate,
+        prevNav: resolvedPrevNav,
+        searchKey: args.searchKey || existing.searchKey,
+        lastFetchedAt: now,
+      });
+      return existing._id;
+    };
 
     // 1. Check if record with this isin already exists
     if (args.isin) {
@@ -3670,23 +3893,7 @@ export const internalUpsertMfNavCache = internalMutation({
         .query("mfNavCache")
         .withIndex("by_isin", (q) => q.eq("isin", args.isin!))
         .first();
-      if (existingByIsin) {
-        const resolvedPrevNav =
-          args.prevNav ??
-          (args.navDate && existingByIsin.navDate !== args.navDate && existingByIsin.nav > 0
-            ? existingByIsin.nav
-            : existingByIsin.prevNav);
-        await ctx.db.patch(existingByIsin._id, {
-          schemeCode: args.schemeCode > 0 ? args.schemeCode : existingByIsin.schemeCode,
-          schemeName: args.schemeName,
-          nav: args.nav,
-          navDate: args.navDate,
-          prevNav: resolvedPrevNav,
-          searchKey: args.searchKey || existingByIsin.searchKey,
-          lastFetchedAt: now,
-        });
-        return existingByIsin._id;
-      }
+      if (existingByIsin) return await patchExisting(existingByIsin);
     }
 
     // 2. Check if record with this schemeCode already exists
@@ -3695,23 +3902,7 @@ export const internalUpsertMfNavCache = internalMutation({
         .query("mfNavCache")
         .withIndex("by_scheme_code", (q) => q.eq("schemeCode", args.schemeCode))
         .first();
-      if (existing) {
-        const resolvedPrevNav =
-          args.prevNav ??
-          (args.navDate && existing.navDate !== args.navDate && existing.nav > 0
-            ? existing.nav
-            : existing.prevNav);
-        await ctx.db.patch(existing._id, {
-          isin: args.isin || existing.isin,
-          schemeName: args.schemeName,
-          nav: args.nav,
-          navDate: args.navDate,
-          prevNav: resolvedPrevNav,
-          searchKey: args.searchKey || existing.searchKey,
-          lastFetchedAt: now,
-        });
-        return existing._id;
-      }
+      if (existing) return await patchExisting(existing);
     }
 
     // 3. Check if record with this searchKey already exists
@@ -3720,23 +3911,7 @@ export const internalUpsertMfNavCache = internalMutation({
         .query("mfNavCache")
         .withIndex("by_search_key", (q) => q.eq("searchKey", args.searchKey))
         .first();
-      if (existingByKey) {
-        const resolvedPrevNav =
-          args.prevNav ??
-          (args.navDate && existingByKey.navDate !== args.navDate && existingByKey.nav > 0
-            ? existingByKey.nav
-            : existingByKey.prevNav);
-        await ctx.db.patch(existingByKey._id, {
-          isin: args.isin || existingByKey.isin,
-          schemeCode: args.schemeCode > 0 ? args.schemeCode : existingByKey.schemeCode,
-          schemeName: args.schemeName,
-          nav: args.nav,
-          navDate: args.navDate,
-          prevNav: resolvedPrevNav,
-          lastFetchedAt: now,
-        });
-        return existingByKey._id;
-      }
+      if (existingByKey) return await patchExisting(existingByKey);
     }
 
     // 4. Insert fresh authentic AMFI record
@@ -3834,6 +4009,25 @@ export const getCachedMfNav = query({
       if (byKey) return byKey;
     }
     return null;
+  },
+});
+
+export const internalResolveMfNav = internalAction({
+  args: {
+    name: v.string(),
+    notes: v.optional(v.string()),
+    schemeCode: v.optional(v.number()),
+    isin: v.optional(v.string()),
+    statementPrice: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const cleanName = args.name.trim().slice(0, 200);
+    if (!cleanName && !args.schemeCode && !args.isin) return null;
+    return await getOrFetchMfNavWithCache(ctx, cleanName || String(args.schemeCode || args.isin || ""), args.notes?.slice(0, 300), {
+      knownSchemeCode: args.schemeCode && args.schemeCode > 0 ? args.schemeCode : undefined,
+      knownIsin: args.isin ? args.isin.trim().toUpperCase() : undefined,
+      statementPrice: args.statementPrice && args.statementPrice > 0 ? args.statementPrice : undefined,
+    });
   },
 });
 
@@ -4606,14 +4800,18 @@ export function parseNavDateToMs(dateStr: string): number {
       const mStr = parts[1].toLowerCase().slice(0, 3);
       const m = MONTH_MAP[mStr] !== undefined ? MONTH_MAP[mStr] : Number(parts[1]) - 1;
       const d = Number(parts[2]);
-      if (!isNaN(y) && !isNaN(m) && !isNaN(d)) return new Date(y, m, d).getTime();
+      if (!isNaN(y) && !isNaN(m) && !isNaN(d) && m >= 0 && m <= 11 && d >= 1 && d <= 31) {
+        return Date.UTC(y, m, d);
+      }
     } else {
       // DD-MM-YYYY or DD-MMM-YYYY (e.g. 24-Sep-2026 or 24-09-2026)
       const d = Number(parts[0]);
       const mStr = parts[1].toLowerCase().slice(0, 3);
       const m = MONTH_MAP[mStr] !== undefined ? MONTH_MAP[mStr] : Number(parts[1]) - 1;
       const y = Number(parts[2]);
-      if (!isNaN(y) && !isNaN(m) && !isNaN(d)) return new Date(y, m, d).getTime();
+      if (!isNaN(y) && !isNaN(m) && !isNaN(d) && m >= 0 && m <= 11 && d >= 1 && d <= 31) {
+        return Date.UTC(y, m, d);
+      }
     }
   }
   const f = new Date(dateStr);
@@ -4658,7 +4856,12 @@ async function fetchMfPrevNav(schemeCode: number, currentNavDate?: string): Prom
     const json: any = await res.json();
     const data: any[] = Array.isArray(json?.data) ? json.data : [];
     if (data.length < 2) return undefined;
-    const prevEntry = currentNavDate && data[0]?.date && data[0].date !== currentNavDate ? data[0] : data[1];
+    const currentDateMs = currentNavDate ? parseNavDateToMs(currentNavDate) : 0;
+    const firstDateMs = data[0]?.date ? parseNavDateToMs(data[0].date) : 0;
+    const prevEntry =
+      currentDateMs > 0 && firstDateMs > 0 && firstDateMs < currentDateMs
+        ? data[0]
+        : data[1];
     const parsed = parseFloat(prevEntry?.nav);
     return !isNaN(parsed) && parsed > 0 ? parsed : undefined;
   } catch {
@@ -5123,6 +5326,83 @@ export const internalVerifyAndCleanMfCacheJob = internalAction({
   },
 });
 
+async function runAllInvestedMfSchemesSync(ctx: any, logTag: string): Promise<{ verified: number; updated: number }> {
+  const investedSchemes: any[] = await ctx.runQuery(
+    internal.investments.internalListAllInvestedMfSchemes,
+    {}
+  );
+  if (!investedSchemes || investedSchemes.length === 0) {
+    console.log(`[${logTag}] No active mutual fund holdings found across users.`);
+    return { verified: 0, updated: 0 };
+  }
+
+  let updatedCount = 0;
+
+  for (let sIdx = 0; sIdx < investedSchemes.length; sIdx++) {
+    const scheme = investedSchemes[sIdx];
+    if (sIdx > 0) {
+      await sleepWithJitter(250, 450);
+    }
+    try {
+      const cached: any = await ctx.runQuery(
+        internal.investments.internalGetCachedMfNav,
+        {
+          isin: scheme.isin,
+          schemeCode: scheme.schemeCode,
+          searchKey: scheme.searchKey,
+        }
+      );
+
+      const amfi = await fetchMfNav(scheme.name, scheme.notes, scheme.schemeCode, scheme.isin);
+      if (amfi && amfi.nav > 0) {
+        const cachedDateMs = cached?.navDate ? parseNavDateToMs(cached.navDate) : 0;
+        const amfiDateMs = amfi.date ? parseNavDateToMs(amfi.date) : 0;
+        const isNewerOrSameDate = !cachedDateMs || !amfiDateMs || amfiDateMs >= cachedDateMs;
+        const navChanged = isNewerOrSameDate && (
+          !cached ||
+          (amfiDateMs > cachedDateMs) ||
+          cached.nav !== amfi.nav ||
+          (amfi.date && cached.navDate !== amfi.date)
+        );
+        if (navChanged) {
+          const derivedPrevNav =
+            amfi.prevNav ??
+            (amfi.date && cached?.navDate && cached.navDate !== amfi.date && cached.nav > 0 ? cached.nav : undefined);
+          await ctx.runMutation(internal.investments.internalUpsertMfNavCache, {
+            isin: amfi.isin || scheme.isin,
+            schemeCode: amfi.schemeCode || scheme.schemeCode || 0,
+            schemeName: amfi.schemeName || scheme.name,
+            nav: amfi.nav,
+            navDate: amfi.date || "",
+            prevNav: derivedPrevNav,
+            searchKey: scheme.searchKey,
+          });
+          updatedCount++;
+        }
+      }
+    } catch (err) {
+      console.warn(`[${logTag}] Error syncing scheme ${scheme.name}:`, err);
+    }
+  }
+
+  console.log(`[${logTag}] Verified ${investedSchemes.length} schemes. Updated: ${updatedCount}`);
+
+  await ctx.runMutation(internal.investments.internalSyncHoldingsFromMfCache, {});
+
+  if (updatedCount > 0) {
+    try {
+      await ctx.runAction(internal.investments.internalSyncLiveMarketPrices, {
+        force: false,
+        assetTypes: ["mutual_fund", "gold"],
+      });
+    } catch (err) {
+      console.warn(`[${logTag}] Error in syncLiveMarketPrices:`, err);
+    }
+  }
+
+  return { verified: investedSchemes.length, updated: updatedCount };
+}
+
 /**
  * Automated 6x Daily Mutual Fund Sync Job (mfapi.in Schedule):
  * Triggers exactly 5 minutes after mfapi's 6 daily publishing batches:
@@ -5184,77 +5464,31 @@ export const internalSyncMfApi6xDailyJob = internalAction({
       }
     }
     console.log("[MfApi6xDaily] Starting 6x daily scheduled mutual fund sync...");
+    return await runAllInvestedMfSchemesSync(ctx, "MfApi6xDaily");
+  },
+});
 
-    // 1. Fetch all distinct mutual fund schemes invested across ALL users
-    const investedSchemes: any[] = await ctx.runQuery(
-      internal.investments.internalListAllInvestedMfSchemes,
-      {}
-    );
-    if (!investedSchemes || investedSchemes.length === 0) {
-      console.log("[MfApi6xDaily] No active mutual fund holdings found across users.");
-      return { verified: 0, updated: 0 };
+/**
+ * Secondary Saturday Afternoon AMFI Cleanup Job (03:00 PM IST Saturday):
+ * Captures late Friday NAVs for International Funds and Fund of Funds (FoFs) once AMFI refreshes NAVAll.txt.
+ */
+export const internalSyncSaturdayMfCleanupJob = internalAction({
+  args: {},
+  handler: async (ctx) => {
+    await hydrateIndianCalendar(ctx);
+    const istNow = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+    const prevIstDate = new Date(istNow.getTime() - 24 * 60 * 60 * 1000);
+    const prevIstDateStr = `${prevIstDate.getUTCFullYear()}-${String(prevIstDate.getUTCMonth() + 1).padStart(2, "0")}-${String(prevIstDate.getUTCDate()).padStart(2, "0")}`;
+    const wasFridayHoliday =
+      Boolean(indianHolidayCache?.dates.has(prevIstDateStr)) && !indianSpecialOpenDates.has(prevIstDateStr);
+
+    if (wasFridayHoliday) {
+      console.log(`[SaturdayCleanup] Friday ${prevIstDateStr} was an NSE/BSE holiday. Skipping.`);
+      return { skipped: true, reason: `Friday holiday (${prevIstDateStr})` };
     }
 
-    let updatedCount = 0;
-
-    for (let sIdx = 0; sIdx < investedSchemes.length; sIdx++) {
-      const scheme = investedSchemes[sIdx];
-      if (sIdx > 0) {
-        // Implement Delay and Jitter: 250ms - 450ms between scheme calls
-        await sleepWithJitter(250, 450);
-      }
-      try {
-        const cached: any = await ctx.runQuery(
-          internal.investments.internalGetCachedMfNav,
-          {
-            isin: scheme.isin,
-            schemeCode: scheme.schemeCode,
-            searchKey: scheme.searchKey,
-          }
-        );
-
-        // Fetch latest published NAV from mfapi.in / AMFI
-        const amfi = await fetchMfNav(scheme.name, scheme.notes, scheme.schemeCode, scheme.isin);
-        if (amfi && amfi.nav > 0) {
-          const navChanged = !cached || cached.nav !== amfi.nav || (amfi.date && cached.navDate !== amfi.date);
-          if (navChanged) {
-            const derivedPrevNav =
-              amfi.prevNav ??
-              (amfi.date && cached?.navDate && cached.navDate !== amfi.date && cached.nav > 0 ? cached.nav : undefined);
-            await ctx.runMutation(internal.investments.internalUpsertMfNavCache, {
-              isin: amfi.isin || scheme.isin,
-              schemeCode: amfi.schemeCode || scheme.schemeCode || 0,
-              schemeName: amfi.schemeName || scheme.name,
-              nav: amfi.nav,
-              navDate: amfi.date || "",
-              prevNav: derivedPrevNav,
-              searchKey: scheme.searchKey,
-            });
-            updatedCount++;
-          }
-        }
-      } catch (err) {
-        console.warn(`[MfApi6xDaily] Error syncing scheme ${scheme.name}:`, err);
-      }
-    }
-
-    console.log(`[MfApi6xDaily] Verified ${investedSchemes.length} schemes. Updated: ${updatedCount}`);
-
-    // Always propagate latest mfNavCache to user holdings (even if cache was updated earlier)
-    await ctx.runMutation(internal.investments.internalSyncHoldingsFromMfCache, {});
-
-    if (updatedCount > 0) {
-      try {
-        await ctx.runAction(internal.investments.internalSyncLiveMarketPrices, {
-          force: false,
-          assetTypes: ["mutual_fund", "gold"],
-        });
-      } catch (err) {
-        console.warn("[MfApi6xDaily] Error in syncLiveMarketPrices:", err);
-      }
-    }
-
-    return { verified: investedSchemes.length, updated: updatedCount };
+    console.log("[SaturdayCleanup] Starting Saturday 3:00 PM IST AMFI cleanup sync for FoFs & International Funds...");
+    return await runAllInvestedMfSchemesSync(ctx, "SaturdayCleanup");
   },
 });
 
@@ -7042,32 +7276,63 @@ export const searchMarketAssets = action({
         const scoredEntries: Array<{ schemeCode: number; schemeName: string; nav?: number; date?: string; isin?: string; score: number }> = [];
         const now = Date.now();
 
-        // Exact scheme code fast-path
+        // Exact scheme code fast-path (Official AMFI first, mfapi.in fallback only if missing or strictly newer)
         if (!isNaN(codeNum) && codeNum > 100000) {
+          let amfiCodeEntry: { schemeCode: number; schemeName: string; nav: number; date: string; isin?: string; dateMs: number } | null = null;
           try {
-            const detailRes = await fetch(`https://api.mfapi.in/mf/${codeNum}/latest`, {
-              headers: AMFI_CLEAN_HEADERS,
-              signal: AbortSignal.timeout(3000),
-            });
-            if (detailRes.ok) {
-              const details = await detailRes.json();
-              const latest = details?.data?.[0];
-              if (latest?.nav) {
-                const dateMs = parseNavDateToMs(latest.date);
-                const isDead = dateMs > 0 && (now - dateMs) > 45 * 24 * 60 * 60 * 1000;
-                if (!isDead) {
-                  scoredEntries.push({
-                    schemeCode: codeNum,
-                    schemeName: details.meta?.scheme_name || `AMFI Scheme ${codeNum}`,
-                    nav: parseFloat(latest.nav),
-                    date: latest.date,
-                    isin: details.meta?.isin_growth,
-                    score: 500,
-                  });
-                }
+            const amfiTable = await getAmfiOfficialNavTable();
+            const amfiMatch = amfiTable?.codeMap.get(codeNum);
+            if (amfiMatch) {
+              const dateMs = parseNavDateToMs(amfiMatch.date);
+              const isDead = dateMs > 0 && (now - dateMs) > 45 * 24 * 60 * 60 * 1000;
+              if (!isDead) {
+                amfiCodeEntry = {
+                  schemeCode: codeNum,
+                  schemeName: amfiMatch.name,
+                  nav: amfiMatch.nav,
+                  date: amfiMatch.date,
+                  isin: amfiMatch.isin,
+                  dateMs,
+                };
               }
             }
           } catch {}
+
+          const expectedDateMs = parseNavDateToMs(getLatestExpectedMfNavDate());
+          if (amfiCodeEntry && (!expectedDateMs || amfiCodeEntry.dateMs >= expectedDateMs)) {
+            scoredEntries.push({ ...amfiCodeEntry, score: 500 });
+          } else {
+            let usedMfapi = false;
+            try {
+              const detailRes = await fetch(`https://api.mfapi.in/mf/${codeNum}/latest`, {
+                headers: AMFI_CLEAN_HEADERS,
+                signal: AbortSignal.timeout(3000),
+              });
+              if (detailRes.ok) {
+                const details = await detailRes.json();
+                const latest = details?.data?.[0];
+                if (latest?.nav) {
+                  const dateMs = parseNavDateToMs(latest.date);
+                  const isDead = dateMs > 0 && (now - dateMs) > 45 * 24 * 60 * 60 * 1000;
+                  const isNewer = !amfiCodeEntry || dateMs > amfiCodeEntry.dateMs;
+                  if (!isDead && isNewer) {
+                    scoredEntries.push({
+                      schemeCode: codeNum,
+                      schemeName: details.meta?.scheme_name || `AMFI Scheme ${codeNum}`,
+                      nav: parseFloat(latest.nav),
+                      date: latest.date,
+                      isin: details.meta?.isin_growth,
+                      score: 500,
+                    });
+                    usedMfapi = true;
+                  }
+                }
+              }
+            } catch {}
+            if (!usedMfapi && amfiCodeEntry) {
+              scoredEntries.push({ ...amfiCodeEntry, score: 500 });
+            }
+          }
         }
 
         // Exact ISIN fast-path
@@ -7177,10 +7442,25 @@ export const searchMarketAssets = action({
         scoredEntries.sort((a, b) => b.score - a.score);
         const topMf = scoredEntries.slice(0, 8);
 
-        // Fetch /latest NAV for top candidates lacking nav in parallel (with dead-scheme filter)
+        // Enrich top candidates lacking nav from official AMFI first, then /latest fallback
+        let amfiTableForEnrich: Awaited<ReturnType<typeof getAmfiOfficialNavTable>> = null;
+        if (topMf.some((item) => !item.nav)) {
+          try { amfiTableForEnrich = await getAmfiOfficialNavTable(); } catch {}
+        }
         await Promise.all(
           topMf.map(async (item) => {
             if (!item.nav) {
+              const amfiMatch = amfiTableForEnrich?.codeMap.get(item.schemeCode);
+              if (amfiMatch) {
+                const dateMs = parseNavDateToMs(amfiMatch.date);
+                const isDead = dateMs > 0 && (now - dateMs) > 45 * 24 * 60 * 60 * 1000;
+                if (!isDead) {
+                  item.nav = amfiMatch.nav;
+                  item.date = amfiMatch.date;
+                  item.isin = amfiMatch.isin || item.isin;
+                  return;
+                }
+              }
               try {
                 const latestRes = await fetch(`https://api.mfapi.in/mf/${item.schemeCode}/latest`, {
                   headers: AMFI_CLEAN_HEADERS,
@@ -8267,12 +8547,17 @@ export const internalSyncMfMidday1200Job = internalAction({
 
         const amfi = await fetchMfNav(scheme.name, scheme.notes, scheme.schemeCode, scheme.isin);
         if (amfi && amfi.nav > 0) {
+          const cachedDateMs = cached?.navDate ? parseNavDateToMs(cached.navDate) : 0;
+          const amfiDateMs = amfi.date ? parseNavDateToMs(amfi.date) : 0;
+          const isNewerOrSameDate = !cachedDateMs || !amfiDateMs || amfiDateMs >= cachedDateMs;
           const diff = Math.abs(amfi.nav - (cached?.nav ?? 0));
-          const dateChanged = amfi.date && cached?.navDate && amfi.date !== cached.navDate;
-          if (!cached?.nav || diff > 0.0001 || dateChanged) {
+          const dateChanged = amfiDateMs > cachedDateMs || (Boolean(amfi.date && cached?.navDate && amfi.date !== cached.navDate) && isNewerOrSameDate);
+          if (isNewerOrSameDate && (!cached?.nav || diff > 0.0001 || dateChanged)) {
             hasChanges = true;
           }
-          fetchedUpdates.push({ scheme, amfi });
+          if (isNewerOrSameDate) {
+            fetchedUpdates.push({ scheme, amfi });
+          }
         }
       } catch (err) {
         console.warn(`[Midday MF 12:00 PM] Error checking ${scheme.name}:`, err);
@@ -8394,12 +8679,17 @@ export const internalSyncMfMidday1215Job = internalAction({
 
         const amfi = await fetchMfNav(scheme.name, scheme.notes, scheme.schemeCode, scheme.isin);
         if (amfi && amfi.nav > 0) {
+          const cachedDateMs = cached?.navDate ? parseNavDateToMs(cached.navDate) : 0;
+          const amfiDateMs = amfi.date ? parseNavDateToMs(amfi.date) : 0;
+          const isNewerOrSameDate = !cachedDateMs || !amfiDateMs || amfiDateMs >= cachedDateMs;
           const diff = Math.abs(amfi.nav - (cached?.nav ?? 0));
-          const dateChanged = amfi.date && cached?.navDate && amfi.date !== cached.navDate;
-          if (!cached?.nav || diff > 0.0001 || dateChanged) {
+          const dateChanged = amfiDateMs > cachedDateMs || (Boolean(amfi.date && cached?.navDate && amfi.date !== cached.navDate) && isNewerOrSameDate);
+          if (isNewerOrSameDate && (!cached?.nav || diff > 0.0001 || dateChanged)) {
             pricesMoved = true;
           }
-          fetchedUpdates.push({ scheme, amfi });
+          if (isNewerOrSameDate) {
+            fetchedUpdates.push({ scheme, amfi });
+          }
         }
       } catch (err) {
         console.warn(`[Midday MF 12:15 PM] Error checking ${scheme.name}:`, err);

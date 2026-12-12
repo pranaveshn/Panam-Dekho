@@ -89,6 +89,24 @@ crons.cron(
 );
 
 /**
+ * Secondary Saturday AMFI Cleanup Syncs (10:00 AM IST & 03:00 PM IST Saturday):
+ * Captures late Friday NAVs for International Funds and Fund of Funds (FoFs) once AMFI refreshes its master file.
+ * - 10:00 AM IST = 04:30 UTC ("30 4 * * 6")
+ * - 03:00 PM IST = 09:30 UTC ("30 9 * * 6")
+ */
+crons.cron(
+  "amfi-saturday-morning-1000-ist",
+  "30 4 * * 6",
+  internal.investments.internalSyncSaturdayMfCleanupJob
+);
+
+crons.cron(
+  "amfi-saturday-cleanup-1500-ist",
+  "30 9 * * 6",
+  internal.investments.internalSyncSaturdayMfCleanupJob
+);
+
+/**
  * Market Ending Stock & Index Sync Schedule (Mon-Fri):
  * - 3:15 PM IST (15:15 IST = 09:45 UTC): Stage 1 - Initial capture, properly updates cache DB.
  * - 3:25 PM IST (15:25 IST = 09:55 UTC): Stage 2 - Verifies cache DB matches live API. If so, skips 3:30 PM run.

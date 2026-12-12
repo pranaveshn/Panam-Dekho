@@ -130,4 +130,59 @@ http.route({
   }),
 });
 
+http.route({
+  path: "/api/amfi/nav",
+  method: "OPTIONS",
+  handler: httpAction(async () => {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }),
+});
+
+/**
+ * Official AMFI Mutual Fund NAV Proxy:
+ * Resolves live official AMFI NAVs (NAVAll.txt first, mfapi.in fallback) for browser clients
+ * that cannot call portal.amfiindia.com directly due to CORS.
+ */
+http.route({
+  path: "/api/amfi/nav",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    let body: { name?: unknown; notes?: unknown; schemeCode?: unknown; isin?: unknown; statementPrice?: unknown };
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+
+    const name = typeof body.name === "string" ? body.name.trim().slice(0, 200) : "";
+    const notes = typeof body.notes === "string" ? body.notes.trim().slice(0, 300) : undefined;
+    const rawCode = typeof body.schemeCode === "number" && Number.isFinite(body.schemeCode) && body.schemeCode > 0
+      ? Math.floor(body.schemeCode)
+      : undefined;
+    const rawIsin = typeof body.isin === "string" ? body.isin.trim().toUpperCase() : "";
+    const isin = /^INF[A-Z0-9]{9}$/.test(rawIsin) ? rawIsin : undefined;
+    const statementPrice = typeof body.statementPrice === "number" && Number.isFinite(body.statementPrice) && body.statementPrice > 0
+      ? body.statementPrice
+      : undefined;
+
+    if (!name && !rawCode && !isin) {
+      return jsonResponse({ error: "Missing fund identifier." }, 400);
+    }
+
+    const result = await ctx.runAction(internal.investments.internalResolveMfNav, {
+      name: name || String(rawCode || isin),
+      notes,
+      schemeCode: rawCode,
+      isin,
+      statementPrice,
+    });
+
+    if (!result || !(result.nav > 0)) {
+      return jsonResponse({ found: false }, 200);
+    }
+
+    return jsonResponse({ found: true, ...result }, 200);
+  }),
+});
+
 export default http;

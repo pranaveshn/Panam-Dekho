@@ -512,9 +512,22 @@ export function scoreSchemeCandidate(
   return score;
 }
 
+function getConvexHttpBaseUrl(): string | null {
+  try {
+    const explicitSite = (import.meta as any).env?.VITE_CONVEX_SITE_URL as string | undefined;
+    if (explicitSite && explicitSite.trim()) return explicitSite.trim().replace(/\/+$/, '');
+    const convexUrl = (import.meta as any).env?.VITE_CONVEX_URL as string | undefined;
+    if (convexUrl && convexUrl.trim()) {
+      return convexUrl.trim().replace(/\.convex\.cloud\/?$/, '.convex.site').replace(/\/+$/, '');
+    }
+  } catch {}
+  return null;
+}
+
 /**
  * Fetch official AMFI live NAV dynamically for any Indian Mutual Fund.
- * Uses real-time feeds from api.mfapi.in with multi-tier search and Growth-default resolution.
+ * Queries Convex AMFI-first proxy (/api/amfi/nav -> portal.amfiindia.com/spages/NAVAll.txt)
+ * first, falling back to api.mfapi.in only if the backend proxy is unreachable.
  *
  * @param fundName  - Scheme/fund name (as stored in the holding).
  * @param notes     - Optional notes string from the holding (may contain "ISIN: INF…" written
@@ -544,6 +557,41 @@ export async function fetchAmfiNav(
   try {
     const combined = `${fundName} ${notes || ''}`;
     const isin = knownIsin || (combined.match(/\b(INF[A-Z0-9]{9})\b/i)?.[1]?.toUpperCase());
+
+    // -1. Official AMFI First via Convex HTTP Proxy (bypasses browser CORS & lagging third-party mirrors)
+    const convexBase = getConvexHttpBaseUrl();
+    if (convexBase) {
+      try {
+        const proxyRes = await fetch(`${convexBase}/api/amfi/nav`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: fundName,
+            notes,
+            schemeCode: knownSchemeCode,
+            isin,
+            statementPrice,
+          }),
+          signal: AbortSignal.timeout(4500),
+        });
+        if (proxyRes.ok) {
+          const data = await proxyRes.json();
+          if (data?.found && typeof data.nav === 'number' && data.nav > 0) {
+            const res = {
+              nav: data.nav,
+              date: data.date || '',
+              schemeName: data.schemeName || fundName,
+              schemeCode: data.schemeCode || knownSchemeCode,
+              prevNav: typeof data.prevNav === 'number' ? data.prevNav : undefined,
+              isin: data.isin || isin,
+            };
+            navCache.set(normKey, res);
+            savePersistentCache(normKey, res);
+            return res;
+          }
+        }
+      } catch {}
+    }
 
     // 0. ISIN Direct Search Fast-Path (Highest Accuracy: 1:1 security identity)
     if (isin) {
