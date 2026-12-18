@@ -836,14 +836,11 @@ export async function fetchAmfiNav(
 }
 
 /**
- * Fetch a Yahoo Finance chart JSON — direct first (Yahoo serves CORS headers on
- * /v8/finance/chart), falling back to the corsproxy.io mirror when the direct
- * call is blocked or rate-limited. Avoids single-point-of-failure on the proxy.
+ * Fetch a Yahoo Finance chart JSON (query1 -> query2).
  */
 async function fetchYahooChart(symbol: string): Promise<any | null> {
   const directUrl1 = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=1d`;
   const directUrl2 = `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=1d`;
-  const directUrl3 = `https://query3.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=1d`;
   try {
     const res = await fetch(directUrl1, { signal: AbortSignal.timeout(4000) });
     if (res.ok) return await res.json();
@@ -852,25 +849,15 @@ async function fetchYahooChart(symbol: string): Promise<any | null> {
     const res = await fetch(directUrl2, { signal: AbortSignal.timeout(4000) });
     if (res.ok) return await res.json();
   } catch {}
-  try {
-    const res = await fetch(directUrl3, { signal: AbortSignal.timeout(4000) });
-    if (res.ok) return await res.json();
-  } catch {}
-  try {
-    const proxiedUrl = `https://corsproxy.io/?url=${encodeURIComponent(directUrl1)}`;
-    const res = await fetch(proxiedUrl, { signal: AbortSignal.timeout(4000) });
-    if (res.ok) return await res.json();
-  } catch {}
   return null;
 }
 
 /**
- * Fetch Yahoo Finance search results — direct first (query2/query1/query3), corsproxy.io fallback.
+ * Fetch Yahoo Finance search results (query2 -> query1).
  */
 async function fetchYahooSearch(query: string, quotesCount = 5): Promise<any[] | null> {
   const directUrl2 = `https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(query)}&quotesCount=${quotesCount}`;
   const directUrl1 = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(query)}&quotesCount=${quotesCount}`;
-  const directUrl3 = `https://query3.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(query)}&quotesCount=${quotesCount}`;
   try {
     const res = await fetch(directUrl2, { signal: AbortSignal.timeout(3000) });
     if (res.ok) {
@@ -885,36 +872,36 @@ async function fetchYahooSearch(query: string, quotesCount = 5): Promise<any[] |
       return data?.quotes || null;
     }
   } catch {}
-  try {
-    const res = await fetch(directUrl3, { signal: AbortSignal.timeout(3000) });
-    if (res.ok) {
-      const data: any = await res.json();
-      return data?.quotes || null;
-    }
-  } catch {}
-  try {
-    const proxiedUrl = `https://corsproxy.io/?url=${encodeURIComponent(directUrl2)}`;
-    const res = await fetch(proxiedUrl, { signal: AbortSignal.timeout(3500) });
-    if (res.ok) {
-      const data: any = await res.json();
-      return data?.quotes || null;
-    }
-  } catch {}
   return null;
 }
 
 function parseYahooQuoteMeta(meta: any): { price: number; prevClose?: number; currency?: string } | null {
   if (!meta || typeof meta.regularMarketPrice !== 'number' || meta.regularMarketPrice <= 0) return null;
+  const price = meta.regularMarketPrice;
   const change =
     typeof meta.fulldayChange === 'number'
       ? meta.fulldayChange
       : typeof meta.regularMarketChange === 'number'
       ? meta.regularMarketChange
       : undefined;
-  const prevClose = change !== undefined ? meta.regularMarketPrice - change : meta.previousClose || meta.chartPreviousClose;
+  const pct =
+    typeof meta.regularMarketChangePercent === 'number' && Number.isFinite(meta.regularMarketChangePercent)
+      ? meta.regularMarketChangePercent
+      : typeof meta.fulldayChangePercent === 'number' && Number.isFinite(meta.fulldayChangePercent)
+      ? meta.fulldayChangePercent
+      : undefined;
+  const rawPrev = meta.regularMarketPreviousClose ?? meta.previousClose;
+  const prevClose =
+    change !== undefined
+      ? price - change
+      : typeof rawPrev === 'number' && rawPrev > 0
+      ? rawPrev
+      : pct !== undefined && pct > -100
+      ? price / (1 + pct / 100)
+      : meta.chartPreviousClose;
   return {
-    price: meta.regularMarketPrice,
-    prevClose: typeof prevClose === 'number' ? prevClose : undefined,
+    price,
+    prevClose: typeof prevClose === 'number' && prevClose > 0 ? prevClose : undefined,
     currency: typeof meta.currency === 'string' ? meta.currency : undefined,
   };
 }
@@ -1610,6 +1597,62 @@ export async function fetchLiveStockPrice(
     }
   }
 
+  // CORS-enabled TradingView Global Scanner fallback (works directly from browser when Yahoo/Groww are CORS-blocked)
+  try {
+    const tvTickers: string[] = [];
+    for (const sym of candidates.slice(0, 6)) {
+      if (sym.endsWith('.NS')) tvTickers.push(`NSE:${sym.replace(/\.NS$/, '')}`);
+      else if (sym.endsWith('.BO')) tvTickers.push(`BSE:${sym.replace(/\.BO$/, '')}`);
+      else if (!sym.includes('.')) {
+        tvTickers.push(`NSE:${sym}`, `BSE:${sym}`, `NASDAQ:${sym}`, `NYSE:${sym}`);
+      }
+    }
+    if (tvTickers.length > 0) {
+      const tvRes = await fetch('https://scanner.tradingview.com/global/scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbols: { tickers: Array.from(new Set(tvTickers)).slice(0, 10) },
+          columns: ['close', 'change_abs', 'currency'],
+        }),
+        signal: AbortSignal.timeout(4000),
+      });
+      if (tvRes.ok) {
+        const tvJson: any = await tvRes.json();
+        for (const row of tvJson?.data || []) {
+          const d = row?.d;
+          const rawPrice = typeof d?.[0] === 'number' ? d[0] : NaN;
+          if (!Number.isFinite(rawPrice) || rawPrice <= 0) continue;
+          const chgAbs = typeof d?.[1] === 'number' && Number.isFinite(d[1]) ? d[1] : undefined;
+          const ccy = typeof d?.[2] === 'string' ? d[2].toUpperCase() : 'INR';
+          let finalPrice = rawPrice;
+          let finalPrevClose = chgAbs !== undefined && rawPrice - chgAbs > 0 ? rawPrice - chgAbs : undefined;
+          if (ccy && ccy !== 'INR') {
+            const fxRate = await fetchLiveFxRateToInr(ccy);
+            if (!fxRate || fxRate <= 0) continue;
+            finalPrice = Math.round(finalPrice * fxRate * 100) / 100;
+            if (finalPrevClose !== undefined) finalPrevClose = Math.round(finalPrevClose * fxRate * 100) / 100;
+          }
+          if (statementPrice && statementPrice > 0 && !isinMatch) {
+            const ratio = finalPrice / statementPrice;
+            if (ratio < 0.35 || ratio > 2.85) continue;
+          }
+          const tvSym = String(row?.s || '');
+          const resolvedSym = tvSym.startsWith('NSE:')
+            ? `${tvSym.slice(4)}.NS`
+            : tvSym.startsWith('BSE:')
+              ? `${tvSym.slice(4)}.BO`
+              : tvSym.split(':')[1] || tvSym;
+          const result = { price: finalPrice, prevClose: finalPrevClose, symbol: resolvedSym, isin: isinMatch };
+          const cacheTs = Date.now();
+          clientStockPriceCache.set(cacheKey, { ...result, timestamp: cacheTs });
+          if (cacheKey !== clean) clientStockPriceCache.set(clean, { ...result, timestamp: cacheTs });
+          return result;
+        }
+      }
+    }
+  } catch {}
+
   // Dynamic domestic exchange feed fallback (for Indian stocks & unlisted exchange scrips)
   try {
     const cleanSearch = clean.replace(/[-_]/g, ' ').trim();
@@ -2160,51 +2203,84 @@ export interface LiveMarketIndex {
  */
 export async function fetchLiveMarketIndices(): Promise<LiveMarketIndex[]> {
   const indices = [
-    { key: 'nifty50', country: 'IN', symbol: '^NSEI', name: 'NIFTY 50' },
-    { key: 'sensex', country: 'IN', symbol: '^BSESN', name: 'SENSEX' },
-    { key: 'sp500', country: 'US', symbol: '^GSPC', name: 'S&P 500' },
-    { key: 'nasdaq100', country: 'US', symbol: '^NDX', name: 'NASDAQ 100' },
-    { key: 'nikkei225', country: 'JP', symbol: '^N225', name: 'NIKKEI 225' },
-    { key: 'ftse100', country: 'UK', symbol: '^FTSE', name: 'FTSE 100' },
-    { key: 'dax', country: 'DE', symbol: '^GDAXI', name: 'DAX' },
-    { key: 'cac40', country: 'FR', symbol: '^FCHI', name: 'CAC 40' },
-    { key: 'sse', country: 'CN', symbol: '000001.SS', name: 'SSE COMPOSITE' },
-    { key: 'hangseng', country: 'HK', symbol: '^HSI', name: 'HANG SENG' },
-    { key: 'kospi', country: 'KR', symbol: '^KS11', name: 'KOSPI' },
-    { key: 'taiex', country: 'TW', symbol: '^TWII', name: 'TAIEX' },
-    { key: 'asx200', country: 'AU', symbol: '^AXJO', name: 'ASX 200' },
-    { key: 'tsx', country: 'CA', symbol: '^GSPTSE', name: 'TSX COMPOSITE' },
-    { key: 'ibovespa', country: 'BR', symbol: '^BVSP', name: 'IBOVESPA' },
-    { key: 'smi', country: 'CH', symbol: '^SSMI', name: 'SMI' },
-    { key: 'sti', country: 'SG', symbol: '^STI', name: 'STI' },
+    { key: 'nifty50', country: 'IN', symbol: '^NSEI', tvSymbol: 'NSE:NIFTY', name: 'NIFTY 50' },
+    { key: 'sensex', country: 'IN', symbol: '^BSESN', tvSymbol: 'BSE:SENSEX', name: 'SENSEX' },
+    { key: 'sp500', country: 'US', symbol: '^GSPC', tvSymbol: 'SP:SPX', name: 'S&P 500' },
+    { key: 'nasdaq100', country: 'US', symbol: '^NDX', tvSymbol: 'NASDAQ:NDX', name: 'NASDAQ 100' },
+    { key: 'nikkei225', country: 'JP', symbol: '^N225', tvSymbol: 'TVC:NI225', name: 'NIKKEI 225' },
+    { key: 'ftse100', country: 'UK', symbol: '^FTSE', tvSymbol: 'FTSE:UKX', name: 'FTSE 100' },
+    { key: 'dax', country: 'DE', symbol: '^GDAXI', tvSymbol: 'XETR:DAX', name: 'DAX' },
+    { key: 'cac40', country: 'FR', symbol: '^FCHI', tvSymbol: 'EURONEXT:PX1', name: 'CAC 40' },
+    { key: 'sse', country: 'CN', symbol: '000001.SS', tvSymbol: 'SSE:000001', name: 'SSE COMPOSITE' },
+    { key: 'hangseng', country: 'HK', symbol: '^HSI', tvSymbol: 'TVC:HSI', name: 'HANG SENG' },
+    { key: 'kospi', country: 'KR', symbol: '^KS11', tvSymbol: 'KRX:KOSPI', name: 'KOSPI' },
+    { key: 'taiex', country: 'TW', symbol: '^TWII', tvSymbol: 'TWSE:TAIEX', name: 'TAIEX' },
+    { key: 'asx200', country: 'AU', symbol: '^AXJO', tvSymbol: 'ASX:XJO', name: 'ASX 200' },
+    { key: 'tsx', country: 'CA', symbol: '^GSPTSE', tvSymbol: 'TSX:OSPTX', name: 'TSX COMPOSITE' },
+    { key: 'ibovespa', country: 'BR', symbol: '^BVSP', tvSymbol: 'BMFBOVESPA:IBOV', name: 'IBOVESPA' },
+    { key: 'smi', country: 'CH', symbol: '^SSMI', tvSymbol: 'SIX:SMI', name: 'SMI' },
+    { key: 'sti', country: 'SG', symbol: '^STI', tvSymbol: 'SGX:STI', name: 'STI' },
   ];
+
+  // Primary browser-safe batch: TradingView Global Scanner (supports CORS natively)
+  const tvResults = new Map<string, { price: number; change: number; changePercent: number }>();
+  try {
+    const tvRes = await fetch('https://scanner.tradingview.com/global/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        symbols: { tickers: indices.map((i) => i.tvSymbol) },
+        columns: ['close', 'change', 'change_abs'],
+      }),
+      signal: AbortSignal.timeout(4500),
+    });
+    if (tvRes.ok) {
+      const tvJson: any = await tvRes.json();
+      for (const row of tvJson?.data || []) {
+        const d = row?.d;
+        if (row?.s && typeof d?.[0] === 'number' && d[0] > 0) {
+          tvResults.set(row.s, {
+            price: d[0],
+            changePercent: typeof d[1] === 'number' ? Number(d[1].toFixed(2)) : 0,
+            change: typeof d[2] === 'number' ? d[2] : 0,
+          });
+        }
+      }
+    }
+  } catch {}
 
   const resolved = await Promise.all(
     indices.map(async (idx): Promise<LiveMarketIndex | null> => {
       try {
+        const tvHit = tvResults.get(idx.tvSymbol);
+        if (tvHit) {
+          return {
+            name: idx.name,
+            symbol: idx.symbol,
+            country: idx.country,
+            price: Math.round(tvHit.price * 100) / 100,
+            change: Math.round(tvHit.change * 100) / 100,
+            changePercent: tvHit.changePercent,
+            isPositive: tvHit.change >= 0,
+          };
+        }
+
         let livePrice: number | null = null;
         let liveChange = 0;
         let liveChangePct = 0;
 
         const data = await fetchYahooChart(idx.symbol);
         const meta = data?.chart?.result?.[0]?.meta;
-        if (meta && typeof meta.regularMarketPrice === 'number' && meta.regularMarketPrice > 0) {
-          livePrice = meta.regularMarketPrice;
-          if (typeof meta.regularMarketChange === 'number' && !isNaN(meta.regularMarketChange)) {
-            liveChange = meta.regularMarketChange;
-          } else if (typeof meta.fulldayChange === 'number' && !isNaN(meta.fulldayChange)) {
-            liveChange = meta.fulldayChange;
-          } else {
-            const prev = meta.previousClose || meta.chartPreviousClose || livePrice;
-            liveChange = livePrice - prev;
-          }
+        const parsed = meta ? parseYahooQuoteMeta(meta) : null;
+        if (parsed && parsed.price > 0) {
+          livePrice = parsed.price;
+          liveChange = parsed.prevClose && parsed.prevClose > 0 ? livePrice - parsed.prevClose : 0;
           if (typeof meta.regularMarketChangePercent === 'number' && !isNaN(meta.regularMarketChangePercent)) {
             liveChangePct = Number(meta.regularMarketChangePercent.toFixed(2));
           } else if (typeof meta.fulldayChangePercent === 'number' && !isNaN(meta.fulldayChangePercent)) {
             liveChangePct = Number(meta.fulldayChangePercent.toFixed(2));
           } else {
-            const prev = livePrice - liveChange;
-            liveChangePct = prev > 0 ? Number(((liveChange / prev) * 100).toFixed(2)) : 0;
+            liveChangePct = parsed.prevClose && parsed.prevClose > 0 ? Number(((liveChange / parsed.prevClose) * 100).toFixed(2)) : 0;
           }
         }
 
