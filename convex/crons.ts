@@ -131,6 +131,12 @@ crons.cron(
   internal.investments.internalSyncMarketClose330Job
 );
 
+crons.cron(
+  "stock-market-close-settlement-1600-ist",
+  "30 10 * * 1-5",
+  internal.investments.internalSyncMarketCloseSettlementJob
+);
+
 /**
  * Intraday Indian Stocks, ETFs & Gold Sync (08:30 - 16:25 IST Mon-Fri, every 5 mins):
  * Immediately skips outside 09:15 AM - 03:30 PM IST or on market holidays.

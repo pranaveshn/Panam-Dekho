@@ -1210,6 +1210,7 @@ export const quickUpdateValue = mutation({
     const patchData: any = {
       currentValue: Math.max(0, resolvedValue),
       currentPrice: resolvedPrice,
+      prevClose: undefined,
       manualPrice: true,
       manualPriceUpdatedAt: now,
       updatedAt: now,
@@ -4583,7 +4584,8 @@ async function getGlobalMarketStatusAndCloseMs(
     const pIsOpenDay = pCached ? pCached.isOpenSession && !pCached.isHoliday : tradingDays.includes(p.dayOfWeek) && !pHolidays.has(p.dateStr);
     if (pIsOpenDay) {
       const pCloseMin = pCached?.earlyCloseMin ?? getEffectiveExchangeCloseMin(sched, p.dayOfWeek);
-      const diffMin = pCloseMin - p.minutes;
+      // 30-minute post-close buffer so exchange closing auctions settle before freezing cache
+      const diffMin = pCloseMin + 30 - p.minutes;
       latestCloseTimeMs = Math.floor((probe.getTime() + diffMin * 60 * 1000) / 60000) * 60000;
       break;
     }
@@ -4704,8 +4706,8 @@ export function getLatestMarketCloseTimeMs(customNow?: Date): number {
     const isWeekend = day === 0 || day === 6;
     const isHoliday = indianHolidayCache ? indianHolidayCache.dates.has(dateStr) : false;
     if (!isWeekend && !isHoliday) {
-      // 15:30 IST on target date in UTC is 10:00 UTC (15:30 - 5:30)
-      return Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), target.getUTCDate(), 10, 0, 0);
+      // 16:00 IST (10:30 UTC) gives NSE/BSE closing auction prices 30m to settle after 15:30 close
+      return Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), target.getUTCDate(), 10, 30, 0);
     }
     target.setUTCDate(target.getUTCDate() - 1);
   }
@@ -4978,11 +4980,14 @@ export const internalSyncHoldingsFromMfCache = internalMutation({
     const todayIst = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(now);
 
     for (const inv of investments) {
+      const hasExchangeTicker = Boolean(inv.ticker && inv.ticker.trim().length > 0);
       const isMf =
         inv.assetType === "mutual_fund" ||
-        (inv.assetType === "gold" && /fund/i.test(inv.name)) ||
-        (Boolean(inv.isin) && inv.isin!.toUpperCase().startsWith("INF")) ||
-        (Boolean(inv.schemeCode) && inv.schemeCode! > 0);
+        (!hasExchangeTicker && (
+          (inv.assetType === "gold" && /fund/i.test(inv.name)) ||
+          (Boolean(inv.isin) && inv.isin!.toUpperCase().startsWith("INF")) ||
+          (Boolean(inv.schemeCode) && inv.schemeCode! > 0)
+        ));
       if (!isMf) {
         continue;
       }
@@ -5007,8 +5012,7 @@ export const internalSyncHoldingsFromMfCache = internalMutation({
             ? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(inv.manualPriceUpdatedAt)
             : null;
           const isNextDay = manualAgeMs >= 18 * 60 * 60 * 1000 || (manualDateIst !== null && manualDateIst !== todayIst);
-          const divergent = inv.currentPrice && inv.currentPrice > 0 && Math.abs(match.nav - inv.currentPrice) / match.nav > 0.005;
-          if (isNextDay || divergent) {
+          if (isNextDay) {
             clearManual = true;
           } else {
             shouldApply = false;
@@ -5644,8 +5648,8 @@ export const internalUpsertStockPriceCache = internalMutation({
   handler: async (ctx, args) => {
     const now = Date.now();
 
-    // 0. Internal daily status markers must match by searchKey first
-    if (args.searchKey && args.searchKey.startsWith("__")) {
+    // 0. Internal daily status markers (excluding __crypto_* quote rows) must match by searchKey first
+    if (args.searchKey && args.searchKey.startsWith("__") && !args.searchKey.startsWith("__crypto_")) {
       const existingByKey = await ctx.db
         .query("stockPriceCache")
         .withIndex("by_search_key", (q) => q.eq("searchKey", args.searchKey))
@@ -5933,8 +5937,19 @@ export const internalPurgeUnusedAssetCachesJob = internalMutation({
     const stockPage = await ctx.db
       .query("stockPriceCache")
       .paginate({ numItems: PAGE_SIZE, cursor: args.cursor ?? null });
+    // Keep only the newest row when duplicate cache entries share the same symbol (e.g. legacy __crypto_* aliases)
+    const newestBySymbol = new Map<string, (typeof stockPage.page)[number]>();
     for (const row of stockPage.page) {
-      const isSentinel = row.searchKey?.startsWith("__") || row.symbol?.startsWith("__");
+      const isSentinelRow = (row.searchKey?.startsWith("__") && !row.searchKey.startsWith("__crypto_")) || row.symbol?.startsWith("__");
+      if (isSentinelRow || !row.symbol) continue;
+      const symKey = row.symbol.trim().toUpperCase();
+      const prev = newestBySymbol.get(symKey);
+      if (!prev || row.lastFetchedAt > prev.lastFetchedAt) {
+        newestBySymbol.set(symKey, row);
+      }
+    }
+    for (const row of stockPage.page) {
+      const isSentinel = (row.searchKey?.startsWith("__") && !row.searchKey.startsWith("__crypto_")) || row.symbol?.startsWith("__");
       if (isSentinel) {
         // Prune expired daily date-scoped markers (>3 days old) while keeping __benchmark_index_* and __market_cal_india__
         const isDateScopedMarker =
@@ -5947,6 +5962,14 @@ export const internalPurgeUnusedAssetCachesJob = internalMutation({
           purgedStock++;
         }
         continue;
+      }
+      if (row.symbol) {
+        const keeper = newestBySymbol.get(row.symbol.trim().toUpperCase());
+        if (keeper && keeper._id !== row._id) {
+          await ctx.db.delete(row._id);
+          purgedStock++;
+          continue;
+        }
       }
       if (row.lastFetchedAt >= graceCutoff) continue;
       let inUse =
@@ -6548,17 +6571,9 @@ async function runSyncLiveMarketPrices(
           // Manual price expires after 1 day: next day / new cycle updates to authentic live price
           shouldApplyLivePrice = true;
           clearManualFlag = true;
-        } else if (inv.currentPrice && inv.currentPrice > 0) {
-          // Same day validation: compare entered price with verified live rate
-          const deviationRatio = Math.abs(livePrice - inv.currentPrice) / livePrice;
-          if (deviationRatio > 0.005) {
-            // Entered price was wrong or divergent -> immediately correct to the true live price
-            shouldApplyLivePrice = true;
-            clearManualFlag = true;
-          } else {
-            // Price is correct! Keep it for today, but ensure verified official metadata is attached
-            shouldApplyLivePrice = false;
-          }
+        } else {
+          // Preserve manual override for the current IST day; still attach resolved official metadata below
+          shouldApplyLivePrice = false;
         }
       }
 
@@ -8407,6 +8422,28 @@ export const internalSyncMarketClose330Job = internalAction({
 
 // Backward compatibility alias for any existing trigger
 export const internalSyncPostMarketCloseJob = internalSyncMarketClose330Job;
+
+/**
+ * 4:00 PM IST Post-Close Settlement Sync (16:00 IST = 10:30 UTC, Mon-Fri):
+ * Captures final settled NSE/BSE closing prices once closing auctions complete.
+ * Uses force: false so same-day manualPrice overrides remain respected.
+ */
+export const internalSyncMarketCloseSettlementJob = internalAction({
+  args: {},
+  handler: async (ctx) => {
+    await hydrateIndianCalendar(ctx);
+    const marketStatus = getIndianMarketStatus();
+    if (marketStatus.isWeekend || marketStatus.isHoliday) {
+      return { skipped: true, reason: marketStatus.reason };
+    }
+    await ctx.runAction(internal.investments.internalGetMarketIndices, { force: true });
+    const res = await ctx.runAction(internal.investments.internalSyncLiveMarketPrices, {
+      force: false,
+      assetTypes: ["stocks", "gold"],
+    });
+    return { success: true, count: res.count || 0 };
+  },
+});
 
 /**
  * 12:00 PM IST Mid-Day Mutual Fund NAV Release Sync (12:00 IST = 06:30 UTC, Mon-Fri):

@@ -20,6 +20,7 @@ function checkStaticInvariants() {
     "internalSyncMarketClose315Job",
     "internalSyncMarketClose325Job",
     "internalSyncMarketClose330Job",
+    "internalSyncMarketCloseSettlementJob",
     "internalSyncIntradayStocksJob",
     "internalSyncGlobalAndCryptoJob",
     "internalSyncMfMidday1200Job",
@@ -33,6 +34,11 @@ function checkStaticInvariants() {
   assert.ok(!lms.includes("STATIC_CRYPTO_MAP"), "Hardcoded STATIC_CRYPTO_MAP found in src/utils/liveMarketService.ts");
   assert.ok(!inv.includes("COMMON_CRYPTO_TYPOS"), "Hardcoded COMMON_CRYPTO_TYPOS found in convex/investments.ts");
   assert.ok(!lms.includes("COMMON_CRYPTO_TYPOS"), "Hardcoded COMMON_CRYPTO_TYPOS found in src/utils/liveMarketService.ts");
+  assert.ok(!inv.includes("deviationRatio > 0.005"), "Same-day manualPrice revert (deviationRatio > 0.005) found in convex/investments.ts");
+  assert.ok(inv.includes("const hasExchangeTicker ="), "Missing listed ETF ticker guard in internalSyncHoldingsFromMfCache");
+  assert.ok(inv.includes("Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), target.getUTCDate(), 10, 30, 0)"), "Missing 30m post-close settlement buffer in getLatestMarketCloseTimeMs");
+  assert.ok(inv.includes("pCloseMin + 30 - p.minutes"), "Missing 30m post-close settlement buffer in getGlobalMarketStatusAndCloseMs");
+  assert.ok(inv.includes('!args.searchKey.startsWith("__crypto_")'), "Missing __crypto_ dedupe guard in internalUpsertStockPriceCache");
   console.log("PASS | Static architectural & anti-hardcoding invariants");
 }
 
