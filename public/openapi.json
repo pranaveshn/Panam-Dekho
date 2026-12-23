@@ -1,0 +1,1060 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Panam Dekho API",
+    "version": "1.0.0",
+    "description": "Interactive API documentation for Panam Dekho — personal finance & wealth tracker powered by Convex Cloud. Includes public HTTP routes served on the Convex Site URL (*.convex.site) and public Convex queries, mutations, and actions callable via the Convex HTTP RPC API (*.convex.cloud/api/{query,mutation,action}). Internal and cron functions are intentionally excluded.",
+    "contact": {
+      "name": "Panam Dekho",
+      "url": "https://panamdekho.vercel.app"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://quaint-camel-693.convex.site",
+      "description": "Convex Site — Public HTTP Routes (/api/auth/gate, /api/amfi/nav, OIDC)"
+    },
+    {
+      "url": "https://quaint-camel-693.convex.cloud",
+      "description": "Convex Cloud — HTTP RPC API (/api/query, /api/mutation, /api/action)"
+    },
+    {
+      "url": "https://panamdekho.vercel.app",
+      "description": "Panam Dekho Web Origin"
+    }
+  ],
+  "tags": [
+    { "name": "HTTP Endpoints", "description": "Direct REST/HTTP routes defined in convex/http.ts (*.convex.site)." },
+    { "name": "Convex HTTP RPC", "description": "Generic Convex HTTP endpoints to invoke any public query, mutation, or action." },
+    { "name": "Users", "description": "Authenticated user profile, initialization, and cloud preferences." },
+    { "name": "Transactions", "description": "Income, expense, and transfer ledger with automatic wallet balance updates." },
+    { "name": "Wallets", "description": "Bank accounts, cash, cards, digital wallets, and atomic transfers." },
+    { "name": "Budgets", "description": "Category/account budgets, recurring auto-renewal, top-ups, and alerts." },
+    { "name": "Categories", "description": "Custom income/expense categories with usage stats and cascading renames." },
+    { "name": "Insights", "description": "Monthly category breakdowns, 6-month trends, and daily burn averages." },
+    { "name": "Investments", "description": "Portfolio holdings, statement batch imports, live NSE/BSE/AMFI prices, and history." },
+    { "name": "Security & PIN", "description": "6-digit/4-digit app PIN lock, auto-lock timeout, and backup recovery keys." }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Convex Auth JWT access token required for authenticated user-scoped endpoints."
+      }
+    },
+    "schemas": {
+      "ConvexRpcRequest": {
+        "type": "object",
+        "required": ["path", "args"],
+        "properties": {
+          "path": { "type": "string", "example": "transactions:list" },
+          "args": { "type": "object", "example": {} },
+          "format": { "type": "string", "enum": ["json"], "default": "json" }
+        }
+      },
+      "ConvexRpcSuccess": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "string", "example": "success" },
+          "value": { "description": "Return payload from the Convex function." }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "properties": {
+          "error": { "type": "string", "example": "Invalid request payload." }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/api/auth/gate": {
+      "post": {
+        "tags": ["HTTP Endpoints"],
+        "summary": "Auth Gate (Rate Limit + Turnstile)",
+        "description": "Enforces per-IP hourly rate limits (5/hr for signUp & reset, 10/hr for signIn), verifies Cloudflare Turnstile token when TURNSTILE_SECRET_KEY is configured, and issues a single-use short-lived gateToken (90s TTL).",
+        "x-server-type": "site",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["flow"],
+                "properties": {
+                  "flow": { "type": "string", "enum": ["signIn", "signUp", "reset"] },
+                  "turnstileToken": { "type": "string", "description": "Optional Cloudflare Turnstile token when enabled." }
+                }
+              },
+              "example": { "flow": "signIn" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Gate token issued.",
+            "content": {
+              "application/json": {
+                "example": { "gateToken": "a1b2c3d4e5f6...", "remaining": 9 }
+              }
+            }
+          },
+          "400": { "description": "Invalid request payload or authentication flow." },
+          "403": { "description": "Turnstile human verification required or failed." },
+          "429": { "description": "IP rate limit exceeded (returns retryAfterSeconds)." },
+          "503": { "description": "Verification service unreachable." }
+        }
+      }
+    },
+    "/api/amfi/nav": {
+      "post": {
+        "tags": ["HTTP Endpoints"],
+        "summary": "Official AMFI Mutual Fund NAV Proxy",
+        "description": "Resolves live official AMFI NAVs (NAVAll.txt first, mfapi.in fallback) for browser clients blocked from calling portal.amfiindia.com directly by CORS. Provide at least one of name, schemeCode, or isin.",
+        "x-server-type": "site",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string", "maxLength": 200 },
+                  "notes": { "type": "string", "maxLength": 300 },
+                  "schemeCode": { "type": "integer", "description": "6-digit AMFI scheme code." },
+                  "isin": { "type": "string", "pattern": "^INF[A-Z0-9]{9}$" },
+                  "statementPrice": { "type": "number", "description": "Optional NAV from statement for disambiguation." }
+                }
+              },
+              "example": { "schemeCode": 122639 }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "NAV lookup result ({ found: true, nav, ... } or { found: false }).",
+            "content": {
+              "application/json": {
+                "example": { "found": true, "nav": 84.1234, "schemeCode": 122639 }
+              }
+            }
+          },
+          "400": { "description": "Invalid JSON or missing fund identifier." }
+        }
+      }
+    },
+    "/.well-known/openid-configuration": {
+      "get": {
+        "tags": ["HTTP Endpoints"],
+        "summary": "OpenID Connect Discovery",
+        "description": "Convex Auth OIDC discovery document exposing issuer and JWKS URI.",
+        "x-server-type": "site",
+        "responses": {
+          "200": { "description": "OpenID configuration JSON." }
+        }
+      }
+    },
+    "/.well-known/jwks.json": {
+      "get": {
+        "tags": ["HTTP Endpoints"],
+        "summary": "JWKS Public Keys",
+        "description": "JSON Web Key Set used to verify Convex Auth JWT session tokens.",
+        "x-server-type": "site",
+        "responses": {
+          "200": { "description": "JWKS JSON payload." }
+        }
+      }
+    },
+    "/api/query": {
+      "post": {
+        "tags": ["Convex HTTP RPC"],
+        "summary": "Invoke Any Public Query",
+        "description": "Executes a read-only Convex query via HTTP.",
+        "x-server-type": "cloud",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ConvexRpcRequest" },
+              "example": { "path": "investments:getMarketStatus", "args": {}, "format": "json" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Query result.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ConvexRpcSuccess" } } } }
+        }
+      }
+    },
+    "/api/mutation": {
+      "post": {
+        "tags": ["Convex HTTP RPC"],
+        "summary": "Invoke Any Public Mutation",
+        "description": "Executes a transactional Convex write mutation via HTTP.",
+        "x-server-type": "cloud",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ConvexRpcRequest" },
+              "example": { "path": "users:initializeUserData", "args": {}, "format": "json" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Mutation result.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ConvexRpcSuccess" } } } }
+        }
+      }
+    },
+    "/api/action": {
+      "post": {
+        "tags": ["Convex HTTP RPC"],
+        "summary": "Invoke Any Public Action",
+        "description": "Executes a Convex action (may perform external HTTP calls) via HTTP.",
+        "x-server-type": "cloud",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ConvexRpcRequest" },
+              "example": { "path": "investments:getMarketIndices", "args": { "force": false }, "format": "json" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Action result.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ConvexRpcSuccess" } } } }
+        }
+      }
+    },
+    "/rpc/users/currentUser": {
+      "post": {
+        "tags": ["Users"],
+        "summary": "Get Current Authenticated User",
+        "description": "Returns the authenticated user profile, settings, PIN status, and auto-lock timeout (or null if signed out).",
+        "x-server-type": "cloud",
+        "x-convex-type": "query",
+        "x-convex-path": "users:currentUser",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "content": { "application/json": { "example": {} } } },
+        "responses": { "200": { "description": "User profile object or null." } }
+      }
+    },
+    "/rpc/users/updateProfile": {
+      "post": {
+        "tags": ["Users"],
+        "summary": "Update User Profile",
+        "description": "Updates display name (1–80 chars). Email can only be set if currently empty and unclaimed.",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "users:updateProfile",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "email": { "type": "string", "format": "email" }
+                }
+              },
+              "example": { "name": "Pranavesh" }
+            }
+          }
+        },
+        "responses": { "200": { "description": "{ success: true }" } }
+      }
+    },
+    "/rpc/users/initializeUserData": {
+      "post": {
+        "tags": ["Users"],
+        "summary": "Initialize Default User Data",
+        "description": "Provisions default INR settings, 15 default categories, and 3 starter wallets (Primary Bank, Cash in Hand, UPI & Digital Wallet) for new users.",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "users:initializeUserData",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "content": { "application/json": { "example": {} } } },
+        "responses": { "200": { "description": "{ success: true }" } }
+      }
+    },
+    "/rpc/users/updateSettings": {
+      "post": {
+        "tags": ["Users"],
+        "summary": "Update Cloud Preferences",
+        "description": "Updates currency code, symbol, billing cycle start day (1–28), and budget rollover flag.",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "users:updateSettings",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["currency", "currencySymbol", "monthStartDay", "budgetRollover"],
+                "properties": {
+                  "currency": { "type": "string", "example": "INR" },
+                  "currencySymbol": { "type": "string", "example": "₹" },
+                  "monthStartDay": { "type": "integer", "minimum": 1, "maximum": 28 },
+                  "budgetRollover": { "type": "boolean" }
+                }
+              },
+              "example": { "currency": "INR", "currencySymbol": "₹", "monthStartDay": 1, "budgetRollover": false }
+            }
+          }
+        },
+        "responses": { "200": { "description": "{ success: true }" } }
+      }
+    },
+    "/rpc/transactions/list": {
+      "post": {
+        "tags": ["Transactions"],
+        "summary": "List Transactions",
+        "description": "Lists transactions ordered newest-first with optional filtering by type, category, search term, date range, and limit.",
+        "x-server-type": "cloud",
+        "x-convex-type": "query",
+        "x-convex-path": "transactions:list",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "type": { "type": "string", "enum": ["income", "expense"] },
+                  "category": { "type": "string" },
+                  "search": { "type": "string" },
+                  "startDate": { "type": "string", "example": "2026-01-01" },
+                  "endDate": { "type": "string", "example": "2026-12-31" },
+                  "limit": { "type": "integer" }
+                }
+              },
+              "example": { "limit": 25 }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Array of transaction records." } }
+      }
+    },
+    "/rpc/transactions/getStats": {
+      "post": {
+        "tags": ["Transactions"],
+        "summary": "Get Transaction Summary Stats",
+        "description": "Computes totalIncome, totalExpense, totalBalance, thisMonthIncome, thisMonthExpense, savingsRate (%), and transactionCount.",
+        "x-server-type": "cloud",
+        "x-convex-type": "query",
+        "x-convex-path": "transactions:getStats",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "content": { "application/json": { "example": {} } } },
+        "responses": { "200": { "description": "Financial statistics object." } }
+      }
+    },
+    "/rpc/transactions/add": {
+      "post": {
+        "tags": ["Transactions"],
+        "summary": "Add Transaction",
+        "description": "Creates an income, expense, or transfer record and atomically updates linked wallet balance(s).",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "transactions:add",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["title", "amount", "type", "category", "date"],
+                "properties": {
+                  "title": { "type": "string" },
+                  "amount": { "type": "number", "exclusiveMinimum": 0 },
+                  "type": { "type": "string", "enum": ["income", "expense", "transfer"] },
+                  "category": { "type": "string" },
+                  "date": { "type": "string", "example": "2026-12-23" },
+                  "notes": { "type": "string" },
+                  "walletId": { "type": "string" },
+                  "transferToWalletId": { "type": "string" },
+                  "budgetId": { "type": "string" }
+                }
+              },
+              "example": {
+                "title": "Coffee",
+                "amount": 180,
+                "type": "expense",
+                "category": "Food & Dining",
+                "date": "2026-12-23"
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Created transaction ID." } }
+      }
+    },
+    "/rpc/transactions/update": {
+      "post": {
+        "tags": ["Transactions"],
+        "summary": "Update Transaction",
+        "description": "Reverts the previous wallet balance impact, applies the new impact, and updates the transaction record.",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "transactions:update",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "example": {
+                "id": "<transaction_id>",
+                "title": "Coffee & Snack",
+                "amount": 250,
+                "type": "expense",
+                "category": "Food & Dining",
+                "date": "2026-12-23"
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "{ success: true }" } }
+      }
+    },
+    "/rpc/transactions/remove": {
+      "post": {
+        "tags": ["Transactions"],
+        "summary": "Delete Transaction",
+        "description": "Reverts wallet impact (if linked) and deletes the transaction.",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "transactions:remove",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "example": { "id": "<transaction_id>" } } } },
+        "responses": { "200": { "description": "{ success: true }" } }
+      }
+    },
+    "/rpc/wallets/list": {
+      "post": {
+        "tags": ["Wallets"],
+        "summary": "List Wallets & Aggregate Totals",
+        "description": "Returns all user wallets (default wallet first) plus totalBalance, expenseSoFar, and incomeSoFar.",
+        "x-server-type": "cloud",
+        "x-convex-type": "query",
+        "x-convex-path": "wallets:list",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "content": { "application/json": { "example": {} } } },
+        "responses": { "200": { "description": "{ wallets, totalBalance, expenseSoFar, incomeSoFar }" } }
+      }
+    },
+    "/rpc/wallets/create": {
+      "post": {
+        "tags": ["Wallets"],
+        "summary": "Create Wallet",
+        "description": "Creates a new bank, cash, card, wallet, savings, or investment account.",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "wallets:create",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "example": {
+                "name": "HDFC Savings",
+                "type": "bank",
+                "balance": 25000,
+                "color": "#00F0FF",
+                "icon": "Building2",
+                "isDefault": false
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Created wallet ID." } }
+      }
+    },
+    "/rpc/wallets/update": {
+      "post": {
+        "tags": ["Wallets"],
+        "summary": "Update Wallet",
+        "description": "Updates wallet metadata, balance, or default flag.",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "wallets:update",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "example": {
+                "id": "<wallet_id>",
+                "name": "HDFC Savings",
+                "type": "bank",
+                "balance": 30000,
+                "color": "#00F0FF",
+                "icon": "Building2",
+                "isDefault": true
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "{ success: true }" } }
+      }
+    },
+    "/rpc/wallets/transfer": {
+      "post": {
+        "tags": ["Wallets"],
+        "summary": "Transfer Between Wallets",
+        "description": "Atomically debits fromWalletId, credits toWalletId, and records an internal transfer transaction.",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "wallets:transfer",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "example": {
+                "fromWalletId": "<source_wallet_id>",
+                "toWalletId": "<dest_wallet_id>",
+                "amount": 5000,
+                "date": "2026-12-23",
+                "notes": "ATM withdrawal"
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "{ success, fromBalance, toBalance }" } }
+      }
+    },
+    "/rpc/wallets/remove": {
+      "post": {
+        "tags": ["Wallets"],
+        "summary": "Delete Wallet",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "wallets:remove",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "example": { "id": "<wallet_id>" } } } },
+        "responses": { "200": { "description": "{ success: true }" } }
+      }
+    },
+    "/rpc/wallets/seedDefaultWallets": {
+      "post": {
+        "tags": ["Wallets"],
+        "summary": "Seed Default Wallets",
+        "description": "Seeds 3 default wallets if the authenticated user has none.",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "wallets:seedDefaultWallets",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "content": { "application/json": { "example": {} } } },
+        "responses": { "200": { "description": "{ count }" } }
+      }
+    },
+    "/rpc/budgets/listWithProgress": {
+      "post": {
+        "tags": ["Budgets"],
+        "summary": "List Budgets with Active Cycle Progress",
+        "description": "Calculates active cycle spend, remaining amount, progress %, over-budget flag, and low-balance warnings for every budget.",
+        "x-server-type": "cloud",
+        "x-convex-type": "query",
+        "x-convex-path": "budgets:listWithProgress",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "content": { "application/json": { "example": {} } } },
+        "responses": { "200": { "description": "Array of enriched budgets." } }
+      }
+    },
+    "/rpc/budgets/create": {
+      "post": {
+        "tags": ["Budgets"],
+        "summary": "Create Budget",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "budgets:create",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "example": {
+                "name": "Monthly Food",
+                "amount": 8000,
+                "category": "Food & Dining",
+                "recurrence": "monthly",
+                "startDate": "2026-12-01",
+                "alertThreshold": 80
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Created budget ID." } }
+      }
+    },
+    "/rpc/budgets/update": {
+      "post": {
+        "tags": ["Budgets"],
+        "summary": "Update Budget",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "budgets:update",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "example": {
+                "id": "<budget_id>",
+                "name": "Monthly Food",
+                "amount": 10000,
+                "category": "Food & Dining",
+                "recurrence": "monthly",
+                "startDate": "2026-12-01",
+                "isActive": true
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "{ success: true }" } }
+      }
+    },
+    "/rpc/budgets/topUp": {
+      "post": {
+        "tags": ["Budgets"],
+        "summary": "Top Up Budget Pool",
+        "description": "Adds funds to a budget pocket and optionally deducts from the specified walletId.",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "budgets:topUp",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "example": { "id": "<budget_id>", "topUpAmount": 2000 }
+            }
+          }
+        },
+        "responses": { "200": { "description": "{ success, newLoadedAmount }" } }
+      }
+    },
+    "/rpc/budgets/checkAndRenewRecurringBudgets": {
+      "post": {
+        "tags": ["Budgets"],
+        "summary": "Renew Recurring Budgets",
+        "description": "Rolls over active recurring budgets that have entered a new billing cycle.",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "budgets:checkAndRenewRecurringBudgets",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "content": { "application/json": { "example": {} } } },
+        "responses": { "200": { "description": "{ renewedCount }" } }
+      }
+    },
+    "/rpc/budgets/remove": {
+      "post": {
+        "tags": ["Budgets"],
+        "summary": "Delete Budget",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "budgets:remove",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "example": { "id": "<budget_id>" } } } },
+        "responses": { "200": { "description": "{ success: true }" } }
+      }
+    },
+    "/rpc/categories/list": {
+      "post": {
+        "tags": ["Categories"],
+        "summary": "List Categories",
+        "x-server-type": "cloud",
+        "x-convex-type": "query",
+        "x-convex-path": "categories:list",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "content": { "application/json": { "example": { "type": "expense" } } } },
+        "responses": { "200": { "description": "Array of category objects." } }
+      }
+    },
+    "/rpc/categories/listWithStats": {
+      "post": {
+        "tags": ["Categories"],
+        "summary": "List Categories with Usage Stats",
+        "description": "Returns { income, expense } category buckets enriched with transactionCount and totalAmount.",
+        "x-server-type": "cloud",
+        "x-convex-type": "query",
+        "x-convex-path": "categories:listWithStats",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "content": { "application/json": { "example": {} } } },
+        "responses": { "200": { "description": "{ income: [...], expense: [...] }" } }
+      }
+    },
+    "/rpc/categories/create": {
+      "post": {
+        "tags": ["Categories"],
+        "summary": "Create Custom Category",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "categories:create",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "example": { "name": "Pets", "type": "expense", "color": "#FF8800", "icon": "PawPrint" }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Created category ID." } }
+      }
+    },
+    "/rpc/categories/update": {
+      "post": {
+        "tags": ["Categories"],
+        "summary": "Update Category (Cascading Rename)",
+        "description": "Updates category metadata and cascades name changes across matching transactions and budgets.",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "categories:update",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "example": { "id": "<category_id>", "name": "Pet Care", "type": "expense", "color": "#FF8800", "icon": "PawPrint" }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Updated category ID." } }
+      }
+    },
+    "/rpc/categories/remove": {
+      "post": {
+        "tags": ["Categories"],
+        "summary": "Delete Category & Reassign",
+        "description": "Deletes a category and reassigns linked transactions/budgets to reassignTo (or Other Expense / Other Income).",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "categories:remove",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "example": { "id": "<category_id>", "reassignTo": "Other Expense" }
+            }
+          }
+        },
+        "responses": { "200": { "description": "{ success, reassignedTransactionsCount, reassignedBudgetsCount }" } }
+      }
+    },
+    "/rpc/insights/getSpendingAnalytics": {
+      "post": {
+        "tags": ["Insights"],
+        "summary": "Get Spending Analytics",
+        "description": "Returns current-month category breakdown, 6-month income/expense/net trends, daily average expense, and top expense category.",
+        "x-server-type": "cloud",
+        "x-convex-type": "query",
+        "x-convex-path": "insights:getSpendingAnalytics",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "content": { "application/json": { "example": {} } } },
+        "responses": { "200": { "description": "Spending analytics payload." } }
+      }
+    },
+    "/rpc/investments/list": {
+      "post": {
+        "tags": ["Investments"],
+        "summary": "List Portfolio Holdings",
+        "x-server-type": "cloud",
+        "x-convex-type": "query",
+        "x-convex-path": "investments:list",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "content": { "application/json": { "example": { "assetType": "stocks" } } } },
+        "responses": { "200": { "description": "Array of investment holdings." } }
+      }
+    },
+    "/rpc/investments/getPortfolioSummary": {
+      "post": {
+        "tags": ["Investments"],
+        "summary": "Get Portfolio Summary",
+        "description": "Aggregates invested amount, current value, P&L, and asset allocation across all holdings.",
+        "x-server-type": "cloud",
+        "x-convex-type": "query",
+        "x-convex-path": "investments:getPortfolioSummary",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "content": { "application/json": { "example": {} } } },
+        "responses": { "200": { "description": "Portfolio summary object or null." } }
+      }
+    },
+    "/rpc/investments/getMarketStatus": {
+      "post": {
+        "tags": ["Investments"],
+        "summary": "Get Indian Market Hours Status",
+        "description": "Returns current NSE/BSE market open/closed status and IST session metadata.",
+        "x-server-type": "cloud",
+        "x-convex-type": "query",
+        "x-convex-path": "investments:getMarketStatus",
+        "requestBody": { "content": { "application/json": { "example": {} } } },
+        "responses": { "200": { "description": "Market status object." } }
+      }
+    },
+    "/rpc/investments/add": {
+      "post": {
+        "tags": ["Investments"],
+        "summary": "Add Holding",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "investments:add",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "example": {
+                "name": "RELIANCE",
+                "assetType": "stocks",
+                "ticker": "RELIANCE.NS",
+                "units": 10,
+                "buyPrice": 1250,
+                "investedAmount": 12500,
+                "currentValue": 13000
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Created holding ID." } }
+      }
+    },
+    "/rpc/investments/batchAdd": {
+      "post": {
+        "tags": ["Investments"],
+        "summary": "Batch Import Statement Holdings",
+        "description": "Inserts or updates holdings parsed from Zerodha, Groww, CAMS, KFintech, CDSL, or NSDL statements and records an undoable importBatch.",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "investments:batchAdd",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "example": {
+                "fileName": "holdings.xlsx",
+                "broker": "Zerodha",
+                "importMode": "append",
+                "items": []
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Import batch summary." } }
+      }
+    },
+    "/rpc/investments/listImportBatches": {
+      "post": {
+        "tags": ["Investments"],
+        "summary": "List Recent Import Batches",
+        "x-server-type": "cloud",
+        "x-convex-type": "query",
+        "x-convex-path": "investments:listImportBatches",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "content": { "application/json": { "example": {} } } },
+        "responses": { "200": { "description": "Up to 20 most recent import batches." } }
+      }
+    },
+    "/rpc/investments/undoImportBatch": {
+      "post": {
+        "tags": ["Investments"],
+        "summary": "Undo Import Batch",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "investments:undoImportBatch",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "example": { "batchId": "<batch_id>" } } } },
+        "responses": { "200": { "description": "Undo result." } }
+      }
+    },
+    "/rpc/investments/searchMarketAssets": {
+      "post": {
+        "tags": ["Investments"],
+        "summary": "Search Live Stocks & Mutual Funds",
+        "x-server-type": "cloud",
+        "x-convex-type": "action",
+        "x-convex-path": "investments:searchMarketAssets",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "example": { "query": "Parag Parikh", "assetType": "mutual_fund" }
+            }
+          }
+        },
+        "responses": { "200": { "description": "{ mutualFunds: [...], stocks: [...] }" } }
+      }
+    },
+    "/rpc/investments/getMarketIndices": {
+      "post": {
+        "tags": ["Investments"],
+        "summary": "Get Live Market Indices",
+        "x-server-type": "cloud",
+        "x-convex-type": "action",
+        "x-convex-path": "investments:getMarketIndices",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "content": { "application/json": { "example": { "force": false } } } },
+        "responses": { "200": { "description": "Live market index quotes." } }
+      }
+    },
+    "/rpc/investments/syncLiveMarketPrices": {
+      "post": {
+        "tags": ["Investments"],
+        "summary": "Sync Live Portfolio Prices",
+        "description": "Server-side action fetching live NSE/BSE quotes and official AMFI NAVs unblocked by browser CORS.",
+        "x-server-type": "cloud",
+        "x-convex-type": "action",
+        "x-convex-path": "investments:syncLiveMarketPrices",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "content": { "application/json": { "example": {} } } },
+        "responses": { "200": { "description": "Live sync summary." } }
+      }
+    },
+    "/rpc/investments/getPortfolioHistory": {
+      "post": {
+        "tags": ["Investments"],
+        "summary": "Get Portfolio Value History",
+        "x-server-type": "cloud",
+        "x-convex-type": "action",
+        "x-convex-path": "investments:getPortfolioHistory",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "content": { "application/json": { "example": {} } } },
+        "responses": { "200": { "description": "Time-series portfolio history." } }
+      }
+    },
+    "/rpc/investments/verifyAndCorrectHolding": {
+      "post": {
+        "tags": ["Investments"],
+        "summary": "Verify & Correct Holding Price/NAV",
+        "x-server-type": "cloud",
+        "x-convex-type": "action",
+        "x-convex-path": "investments:verifyAndCorrectHolding",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "example": { "id": "<investment_id>" }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Verification result." } }
+      }
+    },
+    "/rpc/pin/getPinStatus": {
+      "post": {
+        "tags": ["Security & PIN"],
+        "summary": "Get App PIN Lock Status",
+        "x-server-type": "cloud",
+        "x-convex-type": "query",
+        "x-convex-path": "pin:getPinStatus",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "content": { "application/json": { "example": {} } } },
+        "responses": { "200": { "description": "{ pinEnabled, pinLength, autoLockTimeoutMs, failedAttempts, isLockedOut, lockoutRemainingMs }" } }
+      }
+    },
+    "/rpc/pin/setPin": {
+      "post": {
+        "tags": ["Security & PIN"],
+        "summary": "Set or Update App PIN",
+        "description": "Hashes and stores a 4-digit or 6-digit PIN with a random per-user salt (SHA-256).",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "pin:setPin",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "example": { "pin": "123456", "pinLength": 6, "autoLockTimeoutMs": 300000 }
+            }
+          }
+        },
+        "responses": { "200": { "description": "{ success: true }" } }
+      }
+    },
+    "/rpc/pin/verifyPin": {
+      "post": {
+        "tags": ["Security & PIN"],
+        "summary": "Verify App PIN",
+        "description": "Verifies PIN with lockout after 5 consecutive failed attempts (60s cooldown).",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "pin:verifyPin",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "example": { "pin": "123456" } } } },
+        "responses": { "200": { "description": "{ success, isLockedOut?, lockoutRemainingMs?, failedAttempts?, message? }" } }
+      }
+    },
+    "/rpc/pin/disablePin": {
+      "post": {
+        "tags": ["Security & PIN"],
+        "summary": "Disable App PIN",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "pin:disablePin",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "example": { "currentPin": "123456" } } } },
+        "responses": { "200": { "description": "{ success: true }" } }
+      }
+    },
+    "/rpc/authSecurity/getRecoveryKeyStatus": {
+      "post": {
+        "tags": ["Security & PIN"],
+        "summary": "Get Recovery Key Status",
+        "x-server-type": "cloud",
+        "x-convex-type": "query",
+        "x-convex-path": "authSecurity:getRecoveryKeyStatus",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "content": { "application/json": { "example": {} } } },
+        "responses": { "200": { "description": "{ hasRecoveryKey, updatedAt, hasPasswordAccount, hasGoogleAccount }" } }
+      }
+    },
+    "/rpc/authSecurity/generateMyRecoveryKey": {
+      "post": {
+        "tags": ["Security & PIN"],
+        "summary": "Generate or Rotate Recovery Key",
+        "x-server-type": "cloud",
+        "x-convex-type": "mutation",
+        "x-convex-path": "authSecurity:generateMyRecoveryKey",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "content": { "application/json": { "example": {} } } },
+        "responses": { "200": { "description": "{ recoveryKey }" } }
+      }
+    },
+    "/rpc/authSecurity/recoverPasswordWithKey": {
+      "post": {
+        "tags": ["Security & PIN"],
+        "summary": "Recover Password Using Recovery Key",
+        "description": "Requires a single-use gateToken from POST /api/auth/gate with flow: 'reset'. Rotates the recovery key and invalidates existing sessions on success.",
+        "x-server-type": "cloud",
+        "x-convex-type": "action",
+        "x-convex-path": "authSecurity:recoverPasswordWithKey",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "example": {
+                "email": "user@example.com",
+                "recoveryKey": "PAANAM-XXXX-XXXX-XXXX-XXXX",
+                "newPassword": "NewStrongPassword#2026",
+                "gateToken": "<from /api/auth/gate>"
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "{ success: true, newRecoveryKey }" } }
+      }
+    }
+  }
+}

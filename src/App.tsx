@@ -52,6 +52,8 @@ import { OverviewPage } from './pages/OverviewPage';
 import { ExpensesHubPage, ExpenseSubTab } from './pages/ExpensesHubPage';
 import { SettingsPage } from './pages/SettingsPage';
 
+const ApiDocsPage = React.lazy(() => import('./pages/ApiDocsPage'));
+
 // Default categories partitioned by type
 const DEFAULT_CATEGORIES_BY_TYPE: CategoriesByType = {
   expense: [
@@ -909,6 +911,18 @@ export function AppContent() {
 }
 
 export default function App() {
+  const isDocsRoute =
+    typeof window !== 'undefined' &&
+    /^\/docs\/?$/.test(window.location.pathname);
+
+  if (isDocsRoute) {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-[#FFFDF5] p-8 font-mono text-sm font-bold">Loading API Docs...</div>}>
+        <ApiDocsPage />
+      </Suspense>
+    );
+  }
+
   return (
     <PrivacyProvider>
       <ToastProvider />
