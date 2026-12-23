@@ -7,7 +7,6 @@ import {
   Download,
   Lock,
   Search,
-  ShieldCheck,
 } from 'lucide-react';
 
 interface SchemaProperty {
@@ -332,9 +331,7 @@ export default function ApiDocsPage() {
           <section id="overview" className="scroll-mt-20 space-y-4">
             <h2 className="text-3xl font-extrabold tracking-tight">API Reference</h2>
             <p className="max-w-2xl text-sm leading-relaxed text-[#121212]/80 sm:text-[15px]">
-              Read-only reference for Panam Dekho&apos;s public HTTP endpoints and Convex RPC
-              functions. This page intentionally excludes live execution tools, internal security
-              endpoints, and real deployment credentials.
+              Reference for Panam Dekho&apos;s HTTP routes and Convex RPC endpoints.
             </p>
 
             <div className="overflow-x-auto rounded-lg border-2 border-[#121212] bg-white">
@@ -373,13 +370,6 @@ export default function ApiDocsPage() {
             <pre className="overflow-x-auto select-text rounded-lg border-2 border-[#121212] bg-[#121212] px-4 py-3 font-mono text-xs text-[#FFFDF5]">
               Authorization: Bearer &lt;ACCESS_TOKEN&gt;
             </pre>
-            <p className="flex items-start gap-2 rounded-lg border-2 border-[#121212] bg-[#FFE600]/25 px-3.5 py-2.5 text-xs font-medium leading-relaxed text-[#121212]">
-              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>
-                Never hardcode live tokens, deployment URLs, or server secrets in client bundles or
-                shared documentation. Substitute your own environment values at runtime.
-              </span>
-            </p>
           </section>
 
           {/* Search & Mobile Filter */}

@@ -3,7 +3,7 @@
   "info": {
     "title": "Panam Dekho API",
     "version": "1.0.0",
-    "description": "Read-only developer reference for Panam Dekho's public HTTP routes and Convex RPC endpoints. All URLs and credentials in this specification are placeholders. Never commit live tokens or deployment secrets to client code or public repositories."
+    "description": "API reference for Panam Dekho's HTTP routes and Convex RPC endpoints."
   },
   "servers": [
     {
@@ -61,37 +61,6 @@
     }
   },
   "paths": {
-    "/api/auth/gate": {
-      "post": {
-        "tags": ["HTTP Endpoints"],
-        "summary": "Request Auth Gate Token",
-        "description": "Issues a short-lived single-use gate token for supported authentication flows. Enforces server-side abuse protection and bot verification when enabled.",
-        "x-server-type": "site",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": ["flow"],
-                "properties": {
-                  "flow": { "type": "string", "enum": ["signIn", "signUp", "reset"], "description": "Target authentication flow." },
-                  "turnstileToken": { "type": "string", "description": "Client verification token when human verification is enabled." }
-                }
-              },
-              "example": { "flow": "signIn" }
-            }
-          }
-        },
-        "responses": {
-          "200": { "description": "Short-lived gate token issued." },
-          "400": { "description": "Invalid payload or unsupported flow." },
-          "403": { "description": "Verification check required or failed." },
-          "429": { "description": "Rate limit exceeded." },
-          "503": { "description": "Verification service temporarily unavailable." }
-        }
-      }
-    },
     "/api/amfi/nav": {
       "post": {
         "tags": ["HTTP Endpoints"],
@@ -119,28 +88,6 @@
         "responses": {
           "200": { "description": "NAV lookup result ({ found, nav?, schemeCode? })." },
           "400": { "description": "Invalid JSON or missing scheme identifier." }
-        }
-      }
-    },
-    "/.well-known/openid-configuration": {
-      "get": {
-        "tags": ["HTTP Endpoints"],
-        "summary": "OpenID Connect Discovery",
-        "description": "Standard OIDC discovery metadata for JWT issuer verification.",
-        "x-server-type": "site",
-        "responses": {
-          "200": { "description": "OpenID configuration JSON." }
-        }
-      }
-    },
-    "/.well-known/jwks.json": {
-      "get": {
-        "tags": ["HTTP Endpoints"],
-        "summary": "JWKS Public Keys",
-        "description": "Public JSON Web Key Set for verifying session JWT signatures.",
-        "x-server-type": "site",
-        "responses": {
-          "200": { "description": "JWKS JSON payload." }
         }
       }
     },
