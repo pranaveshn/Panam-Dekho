@@ -35,6 +35,14 @@
   ],
   "rewrites": [
     {
+      "source": "/api/auth/signin/google",
+      "destination": "https://enduring-skunk-350.convex.site/api/auth/signin/google"
+    },
+    {
+      "source": "/api/auth/callback/google",
+      "destination": "https://enduring-skunk-350.convex.site/api/auth/callback/google"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }
