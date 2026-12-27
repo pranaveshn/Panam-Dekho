@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { X, Smartphone, Zap, ShieldCheck, Share, PlusSquare } from 'lucide-react';
+import { X, Smartphone, TrendingUp, RefreshCw, Share, PlusSquare } from 'lucide-react';
 import {
   BeforeInstallPromptEvent,
   PWA_INSTALLED_KEY,
@@ -166,25 +166,25 @@ export const InstallPWAModal: React.FC<InstallPWAModalProps> = ({
                   <Smartphone className="w-4 h-4" strokeWidth={2.5} />
                 </div>
                 <div className="text-xs sm:text-sm font-medium text-neutral-700">
-                  <span className="font-black text-[#121212]">1-Tap Access</span> — Opens directly from home screen
+                  <span className="font-black text-[#121212]">1-Tap Access</span> — Opens directly from your home screen
                 </div>
               </div>
 
               <div className="flex items-start gap-3">
                 <div className="mt-0.5 p-1.5 bg-[#00F0FF] text-[#121212] border-2 border-[#121212] rounded-lg shrink-0">
-                  <Zap className="w-4 h-4" strokeWidth={2.5} />
+                  <TrendingUp className="w-4 h-4" strokeWidth={2.5} />
                 </div>
                 <div className="text-xs sm:text-sm font-medium text-neutral-700">
-                  <span className="font-black text-[#121212]">Full-Screen Display</span> — Zero address bar or extra browser tabs
+                  <span className="font-black text-[#121212]">Your Money, One View</span> — Track expenses, stocks, ETFs &amp; mutual funds in one place
                 </div>
               </div>
 
               <div className="flex items-start gap-3">
                 <div className="mt-0.5 p-1.5 bg-[#05DF72] text-[#121212] border-2 border-[#121212] rounded-lg shrink-0">
-                  <ShieldCheck className="w-4 h-4" strokeWidth={2.5} />
+                  <RefreshCw className="w-4 h-4" strokeWidth={2.5} />
                 </div>
                 <div className="text-xs sm:text-sm font-medium text-neutral-700">
-                  <span className="font-black text-[#121212]">Real-Time Cloud Sync</span> — Instant expense & portfolio sync
+                  <span className="font-black text-[#121212]">Seamless Cloud Sync</span> — Keep your portfolio and expenses in sync across devices
                 </div>
               </div>
             </div>
