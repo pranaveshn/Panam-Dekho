@@ -24,6 +24,7 @@ import {
   Mail,
   Copy,
   ExternalLink,
+  Smartphone,
 } from 'lucide-react';
 
 interface SettingsPageProps {
@@ -31,6 +32,8 @@ interface SettingsPageProps {
   onOpenPinSetup: (isChange?: boolean) => void;
   onUpdateCurrency: (currency: string, symbol: string) => Promise<void>;
   onNavigateToCategories?: () => void;
+  onOpenInstallApp?: () => void;
+  isPwaInstalled?: boolean;
   currencySymbol?: string;
   currentCurrency?: string;
 }
@@ -40,6 +43,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onOpenPinSetup,
   onUpdateCurrency,
   onNavigateToCategories,
+  onOpenInstallApp,
+  isPwaInstalled = false,
   currencySymbol = '₹',
   currentCurrency = 'INR',
 }) => {
@@ -439,6 +444,41 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
         </form>
       </NeoModal>
+
+      {/* Install App (PWA) Card */}
+      <div className="bg-white border-[3px] border-[#121212] shadow-neo p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 bg-[#FFE600] border-2 border-[#121212] flex items-center justify-center shrink-0">
+            <Smartphone size={20} strokeWidth={2.5} className="text-[#121212]" />
+          </div>
+          <div>
+            <span className="text-xs font-black uppercase text-[#121212] block">
+              Panam Dekho App
+            </span>
+            <span className="text-[11px] font-bold text-neutral-600">
+              {isPwaInstalled
+                ? 'App is installed & ready on your device'
+                : 'Install to your home screen for 1-tap fast access'}
+            </span>
+          </div>
+        </div>
+        {isPwaInstalled ? (
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#05DF72]/20 text-[#121212] border-2 border-[#121212] text-[11px] font-black uppercase shrink-0">
+            <Check size={14} strokeWidth={3} />
+            Installed
+          </span>
+        ) : (
+          <NeoButton
+            type="button"
+            variant="primary"
+            size="sm"
+            onClick={() => onOpenInstallApp?.()}
+            className="shrink-0"
+          >
+            Install App
+          </NeoButton>
+        )}
+      </div>
 
       {/* Featured Platform / Verification Badge */}
       <div className="bg-white border-[3px] border-[#121212] shadow-neo p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">

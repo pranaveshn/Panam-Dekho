@@ -46,6 +46,8 @@ import { InvestmentModal } from './components/investments/InvestmentModal';
 import { InvestmentImportModal } from './components/investments/InvestmentImportModal';
 import { InvestmentDashboard } from './components/investments/InvestmentDashboard';
 import { NotificationModal } from './components/notifications/NotificationModal';
+import { InstallPWAModal } from './components/pwa/InstallPWAModal';
+import { usePwaInstall } from './hooks/usePwaInstall';
 
 // Pages
 import { OverviewPage } from './pages/OverviewPage';
@@ -75,6 +77,8 @@ const DEFAULT_CATEGORIES_BY_TYPE: CategoriesByType = {
 export function AppContent() {
   const { isAuthenticated, isLoading: isAuthLoading } = useConvexAuth();
   const { isPinLoading, isLocked } = usePinLock();
+  const { isInstalled: isPwaInstalled, dismissedSession: isPwaDismissedSession, markInstalled: markPwaInstalled, dismissForSession: dismissPwaForSession } = usePwaInstall();
+  const [isManualPwaModalOpen, setIsManualPwaModalOpen] = useState(false);
   const [signupRecoveryKey, setSignupRecoveryKey] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -702,9 +706,21 @@ export function AppContent() {
     return <SecuringSessionScreen message="Securing Session..." subMessage="Verifying credentials & auth state" />;
   }
 
-  // 2. Unauthenticated screen
+  // 2. Unauthenticated screen (still show PWA install prompt to browser visitors)
   if (!isAuthenticated) {
-    return <AuthScreen />;
+    return (
+      <>
+        <AuthScreen />
+        <InstallPWAModal
+          isOpen={(!isPwaInstalled && !isPwaDismissedSession) || isManualPwaModalOpen}
+          onClose={() => {
+            dismissPwaForSession();
+            setIsManualPwaModalOpen(false);
+          }}
+          onInstalled={markPwaInstalled}
+        />
+      </>
+    );
   }
 
   // 3. Strict PIN Lock Guard (if locked, immediately show PIN keypad)
@@ -799,6 +815,8 @@ export function AppContent() {
               onOpenPinSetup={(isChange) => setIsPinSetupModalOpen(true)}
               onUpdateCurrency={handleUpdateCurrency}
               onNavigateToCategories={() => handleNavigate('categories')}
+              onOpenInstallApp={() => setIsManualPwaModalOpen(true)}
+              isPwaInstalled={isPwaInstalled}
               currencySymbol={currencySymbol} currentCurrency={currentCurrency}
             />
           )}
@@ -905,6 +923,15 @@ export function AppContent() {
         currencySymbol={currencySymbol}
         onTopUpBudget={handleTopUpBudget}
         onNavigateToBudgets={() => handleNavigate('budgets')}
+      />
+
+      <InstallPWAModal
+        isOpen={(!isPwaInstalled && !isPwaDismissedSession) || isManualPwaModalOpen}
+        onClose={() => {
+          dismissPwaForSession();
+          setIsManualPwaModalOpen(false);
+        }}
+        onInstalled={markPwaInstalled}
       />
     </div>
   );
