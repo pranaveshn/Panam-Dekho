@@ -41,6 +41,9 @@ lerna-debug.log*
 .agents/
 .system_generated/
 .playwright-mcp/
+.playwright-cli/
+.playwright/
+.mcp.json
 strix_runs/
 .archify/
 replica/
