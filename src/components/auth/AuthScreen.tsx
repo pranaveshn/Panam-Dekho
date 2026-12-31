@@ -29,7 +29,12 @@ import {
   ShieldCheck,
   HelpCircle,
   UserPlus,
+  Mail,
+  Copy,
+  Check,
+  ExternalLink,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { formatUserError } from '../../utils/errorUtils';
 
 interface AuthScreenProps {}
@@ -83,6 +88,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
   const [legalDoc, setLegalDoc] = useState<LegalDocType>(null);
   const [showNewUserModal, setShowNewUserModal] = useState(false);
+  const [supportCopied, setSupportCopied] = useState(false);
+  const supportEmail = (import.meta.env.VITE_SUPPORT_EMAIL as string | undefined)?.trim() || '';
 
   const hasTurnstileConfigured = Boolean((import.meta.env.VITE_TURNSTILE_SITE_KEY as string | undefined)?.trim());
   const passwordStrength = checkPasswordStrength(password, email);
@@ -238,6 +245,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
           <a href="#pin-security" className="hover:text-[#05DF72] transition-colors">4 &amp; 6-Digit PIN</a>
           <a href="#brokers" className="hover:text-[#00F0FF] transition-colors">Brokers</a>
           <a href="#faq" className="hover:text-[#FFE600] transition-colors">FAQ</a>
+          <a href="#support" className="hover:text-[#00F0FF] transition-colors">Support</a>
           <span className="text-[#05DF72] font-black">PRIVATE &amp; ENCRYPTED</span>
         </nav>
       </header>
@@ -619,6 +627,75 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
         </div>
       </section>
 
+      {/* Mail Support Section */}
+      <section id="support" className="max-w-6xl mx-auto w-full flex flex-col gap-3 pb-8 z-10">
+        <div className="flex items-center gap-2">
+          <div className="w-7 h-7 bg-[#00F0FF] border-2 border-[#121212] flex items-center justify-center">
+            <Mail size={15} strokeWidth={2.5} />
+          </div>
+          <h2 className="text-sm sm:text-base font-black uppercase tracking-wider text-[#121212]">
+            Contact Support
+          </h2>
+        </div>
+
+        <div className="bg-white border-2 border-[#121212] shadow-neo-sm p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="p-3 bg-[#FFFDF5] border-2 border-[#121212] flex items-start gap-2.5 flex-1 min-w-0">
+            <Mail size={18} className="text-[#0066FF] shrink-0 mt-0.5" strokeWidth={2.5} />
+            <div className="flex flex-col gap-1 min-w-0">
+              <span className="text-xs font-black uppercase tracking-wide text-[#121212]">
+                Support Email
+              </span>
+              {supportEmail ? (
+                <a
+                  href={`mailto:${supportEmail}?subject=${encodeURIComponent('Panam Dekho Support')}`}
+                  className="text-xs sm:text-sm font-bold text-[#121212] hover:text-[#0066FF] underline break-all select-all"
+                >
+                  {supportEmail}
+                </a>
+              ) : (
+                <span className="text-xs font-bold text-neutral-600">
+                  Support email is not configured in this environment.
+                </span>
+              )}
+            </div>
+          </div>
+
+          {supportEmail && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <NeoButton
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(supportEmail);
+                    setSupportCopied(true);
+                    toast.success('Support email copied to clipboard');
+                    setTimeout(() => setSupportCopied(false), 2000);
+                  } catch {
+                    toast.error('Could not copy email. Please select and copy it manually.');
+                  }
+                }}
+                className="flex items-center gap-1.5"
+              >
+                {supportCopied ? <Check size={14} /> : <Copy size={14} />}
+                <span>{supportCopied ? 'Copied' : 'Copy Email'}</span>
+              </NeoButton>
+
+              <a
+                href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(supportEmail)}&su=${encodeURIComponent('Panam Dekho Support')}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-black uppercase border-2 border-[#121212] bg-white text-[#121212] hover:bg-neutral-100 shadow-neo-sm transition-colors"
+              >
+                <ExternalLink size={14} />
+                <span>Open in Gmail</span>
+              </a>
+            </div>
+          )}
+        </div>
+      </section>
+
       {/* Footer */}
       <footer className="max-w-6xl mx-auto w-full border-t-2 border-[#121212] pt-4 pb-3 flex flex-col sm:flex-row items-center justify-between gap-3 text-center text-xs font-bold text-neutral-600 z-10">
         <span>PAANAM DEKHO © {new Date().getFullYear()} · Personal Finance &amp; Portfolio Tracker</span>
@@ -637,6 +714,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
           >
             Terms of Service
           </button>
+          <a
+            href="#support"
+            className="font-black text-[#121212] hover:text-[#0066FF] underline"
+          >
+            Contact Support
+          </a>
           <a href="https://sellwithboost.com" target="_blank" rel="noopener noreferrer">
             <img
               src="https://sellwithboost.com/badge/listing.svg"
